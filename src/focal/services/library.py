@@ -1,0 +1,161 @@
+"""Apply non-destructive organization and expose paginated catalog collections."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from sqlalchemy import case, delete, func, select, update
+
+from focal.core.search import SearchFilters
+from focal.database.store import Album, AlbumMember, Folder, Photo, Store
+from focal.services.tags import valid_name
+
+
+@dataclass(frozen=True)
+class Collection:
+    """Describe a paginated library group and the SQL filters used to browse its photos."""
+
+    key: str
+    title: str
+    count: int
+    filters: SearchFilters
+
+
+def batches(values: list[int], size: int = 500) -> Iterable[list[int]]:
+    """Yield bounded ID batches to respect SQLite parameter limits."""
+    for start in range(0, len(values), size):
+        yield values[start : start + size]
+
+
+class LibraryService:
+    """Apply catalog-only favorites, ratings, memberships, and recoverable Trash."""
+
+    def __init__(self, store: Store) -> None:
+        """Bind non-destructive batch organization to the injected catalog."""
+        self.store = store
+
+    def albums(self, offset: int = 0, limit: int = 100) -> list[Collection]:
+        """Return virtual album membership and visible-photo counts from the catalog."""
+        statement = (
+            select(
+                Album.id,
+                Album.name,
+                func.sum(case(((Photo.missing.is_(False) & Photo.trashed.is_(False)), 1), else_=0)),
+            )
+            .outerjoin(AlbumMember, AlbumMember.album_id == Album.id)
+            .outerjoin(Photo, Photo.id == AlbumMember.photo_id)
+            .group_by(Album.id)
+            .order_by(Album.key)
+            .offset(offset)
+            .limit(limit)
+        )
+        with self.store.session() as session:
+            return [
+                Collection(str(pid), name, int(count or 0), SearchFilters(album=name))
+                for pid, name, count in session.execute(statement)
+            ]
+
+    def create_album(self, name: str) -> int:
+        """Create or reuse a normalized virtual album without touching original files."""
+        name = valid_name(name)
+        with self.store.session.begin() as session:
+            existing = session.scalar(select(Album).where(Album.key == name.casefold()))
+            if existing is not None:
+                return existing.id
+            album = Album(name=name, key=name.casefold())
+            session.add(album)
+            session.flush()
+            return album.id
+
+    def rename_album(self, album_id: int, name: str) -> None:
+        """Rename an existing virtual album while rejecting normalized-name collisions."""
+        name = valid_name(name)
+        with self.store.session.begin() as session:
+            album = session.get(Album, album_id)
+            if album is None:
+                raise ValueError("Album no longer exists")
+            collision = session.scalar(
+                select(Album.id).where(Album.key == name.casefold(), Album.id != album_id)
+            )
+            if collision:
+                raise ValueError("An album with this name already exists")
+            album.name, album.key = name, name.casefold()
+
+    def delete_album(self, album_id: int) -> None:
+        """Remove a virtual album and its memberships while retaining all photos."""
+        with self.store.session.begin() as session:
+            session.execute(delete(AlbumMember).where(AlbumMember.album_id == album_id))
+            session.execute(delete(Album).where(Album.id == album_id))
+
+    def assign_album(self, photo_ids: list[int], album_id: int, add: bool = True) -> None:
+        """Idempotently add or remove photo memberships in bounded catalog batches."""
+        with self.store.session.begin() as session:
+            if session.get(Album, album_id) is None:
+                raise ValueError("Album no longer exists")
+            for ids in batches(list(set(photo_ids))):
+                if add:
+                    # SQLite upsert keeps repeated assignments idempotent.
+                    session.connection().exec_driver_sql(
+                        "INSERT OR IGNORE INTO album_members (photo_id,album_id) SELECT id,? FROM photos WHERE id IN ("
+                        + ",".join("?" for _ in ids)
+                        + ")",
+                        (album_id, *ids),
+                    )
+                else:
+                    session.execute(
+                        delete(AlbumMember).where(
+                            AlbumMember.photo_id.in_(ids), AlbumMember.album_id == album_id
+                        )
+                    )
+
+    def timeline(self, unit: str = "Month", offset: int = 0, limit: int = 100) -> list[Collection]:
+        """Page capture-time groups at the requested year, month, or day granularity."""
+        length = {"Year": 4, "Month": 7, "Day": 10}[unit]
+        prefix = func.substr(Photo.capture, 1, length)
+        statement = (
+            select(prefix, func.count(Photo.id))
+            .where(Photo.missing.is_(False), Photo.trashed.is_(False))
+            .group_by(prefix)
+            .order_by(prefix.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        with self.store.session() as session:
+            return [
+                Collection(
+                    value,
+                    value.replace(":", "-") if value else "Unknown capture date",
+                    count,
+                    SearchFilters(capture_prefix=value),
+                )
+                for value, count in session.execute(statement)
+            ]
+
+    def trash(self, photo_ids: list[int], trashed: bool = True) -> None:
+        """Move selected records into recoverable catalog Trash without deleting files."""
+        with self.store.session.begin() as session:
+            for ids in batches(list(set(photo_ids))):
+                session.execute(update(Photo).where(Photo.id.in_(ids)).values(trashed=trashed))
+
+    def favorite(self, photo_ids: list[int]) -> None:
+        """Toggle the catalog favorite state without changing original metadata."""
+        with self.store.session.begin() as session:
+            for ids in batches(list(set(photo_ids))):
+                session.execute(
+                    update(Photo).where(Photo.id.in_(ids)).values(favorite=~Photo.favorite)
+                )
+
+    def rating(self, photo_ids: list[int], value: int) -> None:
+        """Persist a validated zero-to-five catalog rating for the selected photo IDs."""
+        if type(value) is not int or not 0 <= value <= 5:
+            raise ValueError("Rating must be between 0 and 5")
+        with self.store.session.begin() as session:
+            for ids in batches(list(set(photo_ids))):
+                session.execute(update(Photo).where(Photo.id.in_(ids)).values(rating=value))
+
+    def remove_folder(self, path: str) -> None:
+        # Stop monitoring, retaining all indexed catalog organization and originals.
+        """Stop future monitoring of a saved root while retaining catalog records and originals."""
+        with self.store.session.begin() as session:
+            session.execute(delete(Folder).where(Folder.path == path))

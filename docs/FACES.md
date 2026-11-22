@@ -1,0 +1,158 @@
+# Local face recognition
+
+Phase 2 provides detection, embeddings, automatic grouping, a People review interface and persistent
+manual corrections. Recognition is optional and disabled initially. It does not identify strangers
+through an internet service, assign real names automatically, or transmit images/embeddings.
+
+## Install and choose models
+
+```sh
+.venv/bin/pip install -e '.[faces]'
+.venv/bin/img
+```
+
+The optional extra installs InsightFace, ONNX Runtime, NumPy and OpenCV. The base application remains
+usable if these cannot be installed. Find faces is disabled when these packages are absent; existing
+people and manual corrections remain accessible. Some older InsightFace releases need a compiler and
+Python development headers; use a release compatible with your Python version. The implementation
+was exercised with InsightFace 2.1 and ONNX Runtime 1.32.0 on Python 3.14.9.
+
+Open **People → Face settings** and choose one of the three presets:
+
+| Preset | Intended tradeoff | Pinned archive download |
+| --- | --- | --- |
+| **Buffalo L · Recommended** | Standard starting point; SCRFD-10GF + ResNet50 | About 275 MiB |
+| **Buffalo SC · Small** | Compact detector/recognizer for lighter workloads; SCRFD-500MF + MobileFaceNet | About 14 MiB |
+| **Antelope v2 · Large** | Larger recognition network; SCRFD-10GF + ResNet100 | About 344 MiB |
+
+These are three compatible choices, not a claim of universal accuracy ranking. Architecture/pack
+information comes from the [official model guide](https://github.com/deepinsight/insightface/blob/master/python-package/docs/model_zoo.md).
+Sizes and SHA-256 digests are pinned from the official [model-zoo release](https://github.com/deepinsight/insightface/releases/tag/model-zoo)
+metadata checked on 2026-11-21; download bytes differ from the unpacked model sizes in upstream tables.
+
+1. Select a preset and review the displayed weight-license terms.
+2. Acknowledge that your intended use is permitted, then click **Download & use**.
+3. Wait for verification/installation, then click **Save**. Face recognition is enabled by the use action.
+4. Choose **Find faces**. New imports/rescans also trigger indexing while recognition is enabled.
+
+Downloads occur only after the explicit button click. They contact GitHub and its release-asset
+servers to request public weights; photos, metadata and face embeddings are never sent. After
+installation, models work offline and the dialog verifies/reuses local files without a network check.
+**Cancel download** or closing the dialog cancels setup; cancellation may wait for a current network
+read (15-second timeout). Partial downloads are discarded and retried from the start, not resumed.
+The previous installation remains in place until its replacement has been downloaded and verified.
+
+Only the detector and recognizer are installed. ZIP traversal/symlinks, duplicate model members,
+unexpected sizes and checksum mismatches are rejected; unrelated age/gender models are not installed.
+Model files, a license notice and an integrity manifest live under `$XDG_DATA_HOME/focal/models`.
+Checksums pin a known release; a changed upstream asset requires a catalog update rather than silently
+trusting replacement bytes. Synthetic tests exercise downloads/cancellation/repair without real weights.
+Full production-weight downloads have not been exercised in this development session.
+
+**Weight licenses differ from the source-code license.** InsightFace's source is MIT; its upstream
+pretrained weights are restricted to non-commercial research. Do not infer permission for personal,
+production or commercial use from the source license. Check the exact terms and obtain separate
+permission or appropriately licensed weights for your intended use. img bundles no weights and
+grants no rights to third-party models. All three presets display this restriction before download.
+
+For other licensed models, choose **Custom · Use my own ONNX files**. Select absolute paths to a
+five-landmark InsightFace-compatible detector and ArcFace recognizer, record the source/license terms,
+acknowledge them and enable recognition. Files must be self-contained ONNX (external tensor files
+are unsupported). The custom-file option never downloads anything.
+
+CPU is the default. **Advanced settings** exposes inference device and grouping/detection thresholds.
+Explicit local filenames are passed to the inference adapter even for downloaded presets; img avoids
+`FaceAnalysis()` model-name initialization and its implicit downloads. ONNX Runtime telemetry is
+disabled. Loading, inference and grouping run in one background worker and reuse the loaded provider.
+Missing/incompatible dependencies/models produce a recoverable error without stopping browsing.
+Disabling recognition releases the provider after the operation and retains people/corrections.
+
+For NVIDIA acceleration, choose CUDA only with a compatible ONNX Runtime GPU/CUDA installation.
+The default extra installs the CPU runtime. Follow the runtime's platform-specific installation
+instructions and use one ONNX Runtime distribution at a time. Unavailable CUDA is reported clearly;
+choose CPU to continue. CUDA execution has not been validated in this session.
+
+## Minimum faces per person
+
+**People → Face settings → Minimum faces per person** defaults to **3**. Automatic people groups
+with fewer than three current, non-ignored detections are hidden from the normal People list,
+person-photo filters and viewer face boxes. Missing photos, stale detection versions and manually
+ignored faces do not count. The limit applies to detections of a person across the library, not the
+number of people in one image.
+
+Small groups and their embeddings remain available for matching. A group becomes visible when new
+matches reach the minimum; lowering the setting also reveals eligible groups immediately without
+running inference again. Set it to **1** to show all automatic groups. Saving applies the change to
+existing groups. Old settings without this option receive the default of three.
+
+Named people and groups with a non-ignored, manually confirmed/corrected face are kept visible even
+below the minimum. This protects user corrections. Manual ignores remain ignored when the minimum
+changes. Enable **Show ignored groups** in People to review hidden groups; their face thumbnails are
+labeled **Below minimum**. Naming, confirming, assigning or explicitly restoring faces can keep a small
+group visible. Automatic suppression does not delete detections or modify originals.
+
+## Review and correct people
+
+People and face thumbnails are paginated in groups of 100. Person IDs are displayed beside names.
+Select a person, then one or more face thumbnails to use the correction controls.
+
+- **Name** sets a user-provided name and confirms that group's existing detections. New automatic
+  matches to that identity remain suggestions until reviewed.
+- **Confirm** locks selected matches to their current person.
+- **Split / reject** moves selected faces to a new anonymous person, locks them, and records a negative
+  match against their former person.
+- **Assign to…** moves selected faces to an existing person ID and locks the correction.
+- **Merge into…** transfers the selected person into an existing target ID and confirms membership.
+  If the target has no name, the source's user-provided name is retained. The source identity is kept
+  as merged history. You can correct an overly broad merge by selecting faces and splitting them.
+- **Ignore** keeps a face detection but excludes it from grouping and photo filters. Enable
+  **Include ignored** to see it again, then **Restore** to retain its original confirmed assignment.
+- **Photos** opens the paginated photo grid filtered to that identity. The back control returns to People.
+
+The viewer lists associated people and provides optional **Face boxes**. Boxes follow EXIF orientation
+and view rotation. Suggested/confirmed state is shown; no confidence score is a guarantee of identity.
+
+**Regroup suggestions** recomputes only unlocked memberships using the current cosine threshold.
+Confirmed, named, split, merged, rejected and ignored corrections are retained. Anonymous suggestion
+IDs may change during regrouping. A higher threshold is more conservative; tune it on your own library.
+Two different detections from the same image are not automatically assigned to one person.
+
+## Persistence, cancellation and model changes
+
+The database contains people, detections, normalized bounding boxes, assignments/locks, negative
+matches and completed photo/model runs. Crop JPEGs and normalized embedding JSON files live under
+`$XDG_DATA_HOME/focal/faces` beside the catalog; the directory is private to your user. img data directories use mode 0700 and the catalog uses mode 0600. These files are
+sensitive biometric data, not disposable thumbnails. Include them with the catalog in protected backups.
+Original photos remain untouched.
+
+Each model space is fingerprinted from both ONNX files, the InsightFace version, detection threshold
+and img preprocessing version. Incompatible spaces are never compared. Unchanged images, including
+images without faces, reuse completed results. Missing/corrupt assets are regenerated while preserving
+existing correction rows. Failed images are not marked complete and retry on the next Find faces.
+
+Changed photo checksums or model fingerprints create new detection versions. Old face rows and their
+corrections remain archived; they are not blindly transferred to new boxes/model spaces. The currently
+indexed model/checksum is shown. Switching back to the original model and checksum recovers those
+assignments. Rescan folders before running faces after modifying original files.
+
+Cancellation stops between photos/candidates; one ongoing model load or inference must finish first.
+Completed per-photo transactions survive cancellation or restart. Interrupted local indexing jobs
+resume at startup while a compatible model is enabled; explicit cancellations stay cancelled. Use
+Find faces or Settings → Jobs to retry. Model downloads never automatically resume. See
+[the library guide](LIBRARY.md) for monitoring, catalog Trash and protected backups.
+Normal errors/cancellation clean uncommitted assets; a forced process kill can leave unreferenced files.
+There is no automatic biometric-data purge. Model downloads require the explicit setup action described above.
+
+## Verification and limitations
+
+Tests use synthetic images and injected inference providers. An optional integration test generates
+small constant-output ONNX models and runs the actual InsightFace/ONNX adapter with Python socket
+connections blocked. It requires installed optional dependencies, but never downloads weights. This
+verifies the plumbing, not the accuracy of any pretrained model. Real-model accuracy, CUDA and physical
+Wayland/X11 operation need independent validation with appropriately licensed data/models.
+
+Grouping is deterministic, incremental nearest-representative cosine matching. Metadata is streamed
+and the number of concurrent inferences is bounded. Candidate comparisons are proportional to faces ×
+people; a vector-accelerated large-library clustering backend is still future performance work. Photos
+are reduced to at most 2400 pixels on the longest side before detection; small/distant/occluded faces
+can be missed, and similar-looking people can be grouped incorrectly. Always review automatic matches.

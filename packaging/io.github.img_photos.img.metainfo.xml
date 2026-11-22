@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.img_photos.img</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>img</name>
+  <summary>Organize and search your local photo library</summary>
+  <description>
+    <p>img is a non-destructive Linux photo manager. Browse albums, a timeline and an offline map;
+    review duplicates, rate favorites and manage local catalog backups. Original photos are read-only.</p>
+    <p>Optional local face recognition and semantic search require an AI-enabled installation and
+    explicitly selected, separately licensed model weights. No cloud account or telemetry is used.</p>
+  </description>
+  <launchable type="desktop-id">io.github.img_photos.img.desktop</launchable>
+  <provides><binary>img</binary></provides>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.0" date="2026-11-22"/></releases>
+</component>

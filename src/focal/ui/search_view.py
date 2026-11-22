@@ -1,0 +1,425 @@
+"""Combine local semantic relevance with authoritative metadata filters."""
+
+from __future__ import annotations
+
+import sys
+import threading
+from collections.abc import Callable
+from concurrent.futures import CancelledError
+from pathlib import Path
+
+from PySide6 import QtCore, QtWidgets
+from PySide6.QtCore import QThreadPool, QTimer
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from focal.ai.embeddings import (
+    EmbeddingProvider,
+    OpenCLIPProvider,
+    SemanticConfig,
+    load_semantic_config,
+    missing_semantic_dependencies,
+    save_semantic_config,
+)
+from focal.ai.model_catalog import CheckpointManager
+from focal.ai.semantic_search import SemanticService
+from focal.ai.vector_index import SearchHit
+from focal.core.job_journal import JobJournal
+from focal.core.jobs import Job
+from focal.core.search import SearchFilters
+from focal.ui.photo_grid import PhotoGrid, PhotoModel
+from focal.ui.photo_viewer import PhotoViewer
+from focal.ui.semantic_settings import SemanticSettings
+
+
+class SearchView(QWidget):
+    """Present local concept search and independent structured catalog filters."""
+
+    def __init__(
+        self,
+        service: SemanticService,
+        thumbnail_pool: QThreadPool,
+        viewer_pool: QThreadPool,
+        parent: QtWidgets.QWidget | None = None,
+        provider_factory: Callable[[SemanticConfig], EmbeddingProvider] = OpenCLIPProvider,
+    ) -> None:
+        """Bind paired local encoding and filtered browsing to dedicated serialized work."""
+        super().__init__(parent)
+        self.service, self.provider_factory = service, provider_factory
+        self.viewer_pool = viewer_pool
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self.jobs: set[Job] = set()
+        self.running: Job | None = None
+        self.provider: EmbeddingProvider | None = None
+        self.provider_key: tuple = ()
+        self.config = SemanticConfig()
+        self.missing: list[str] = []
+        self.loaded_config = False
+        self.closing = False
+        self.pending_index = False
+        layout = QVBoxLayout(self)
+        heading = QLabel("Search your photos")
+        heading.setStyleSheet("font-size: 24px; font-weight: 600; padding: 10px")
+        layout.addWidget(heading)
+        controls = QHBoxLayout()
+        self.settings_button = QPushButton("Search & tag settings…")
+        self.settings_button.clicked.connect(self.settings)
+        controls.addWidget(self.settings_button)
+        self.index_button = QPushButton("Index library")
+        self.index_button.clicked.connect(self.request_index)
+        controls.addWidget(self.index_button)
+        self.rebuild_button = QPushButton("Rebuild vector index")
+        self.rebuild_button.clicked.connect(self.rebuild)
+        controls.addWidget(self.rebuild_button)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self.cancel)
+        controls.addWidget(self.cancel_button)
+        controls.addStretch()
+        layout.addLayout(controls)
+        query_row = QHBoxLayout()
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Concepts: dogs playing on a beach, sunset over mountains…")
+        self.query.returnPressed.connect(self.execute_search)
+        query_row.addWidget(self.query, 1)
+        self.search_button = QPushButton("Search")
+        self.search_button.clicked.connect(self.execute_search)
+        query_row.addWidget(self.search_button)
+        self.limit = QSpinBox()
+        self.limit.setRange(1, 1000)
+        self.limit.setValue(200)
+        self.limit.setSuffix(" results")
+        query_row.addWidget(self.limit)
+        layout.addLayout(query_row)
+        self.filters_toggle = QPushButton("Structured filters")
+        self.filters_toggle.setCheckable(True)
+        layout.addWidget(self.filters_toggle)
+        self.filters_group = QWidget()
+        form = QFormLayout(self.filters_group)
+        self.person = QLineEdit()
+        self.person.setPlaceholderText("Exact person name, for example Alice")
+        form.addRow("Person", self.person)
+        self.after = QLineEdit()
+        self.after.setPlaceholderText("YYYY-MM-DD, inclusive")
+        self.before = QLineEdit()
+        self.before.setPlaceholderText("YYYY-MM-DD, inclusive")
+        row = QHBoxLayout()
+        row.addWidget(self.after)
+        row.addWidget(self.before)
+        form.addRow("Capture dates", row)
+        self.tags = QLineEdit()
+        self.tags.setPlaceholderText("Accepted/manual tags, comma separated (all must match)")
+        form.addRow("Tags", self.tags)
+        self.camera = QLineEdit()
+        self.camera.setPlaceholderText("Camera make/model contains")
+        form.addRow("Camera", self.camera)
+        self.album = QLineEdit()
+        self.album.setPlaceholderText("Exact album name")
+        form.addRow("Album", self.album)
+        self.minimum_rating = QSpinBox()
+        self.minimum_rating.setRange(0, 5)
+        form.addRow("Minimum rating", self.minimum_rating)
+        self.favorites = QCheckBox("Favorites only")
+        form.addRow(self.favorites)
+        layout.addWidget(self.filters_group)
+        self.filters_group.setVisible(False)
+        self.filters_toggle.toggled.connect(self.filters_group.setVisible)
+        self.status = QLabel("Loading semantic settings…")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.model = PhotoModel(service.store, thumbnail_pool)
+        self.model.ranked_ids = ()
+        self.model.failure.connect(self.error)
+        self.grid = PhotoGrid(self.model)
+        self.grid.activated.connect(self.open_photo)
+        layout.addWidget(self.grid, 1)
+        job = Job(
+            lambda cancel, progress: (
+                load_semantic_config(service.store),
+                missing_semantic_dependencies() if provider_factory is OpenCLIPProvider else [],
+            )
+        )
+
+        def ready(result: tuple[SemanticConfig, list[str]]) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            self.config, self.missing = result
+            self.loaded_config = True
+            self.status.setText(
+                "Ready. Enter a concept or leave it blank to search metadata filters."
+                if self.config.enabled and not self.missing
+                else "Concept search needs a configured local model. Metadata filters work without one. "
+                + (
+                    "Missing: "
+                    + ", ".join(self.missing)
+                    + (
+                        ". Use a Python installation or an AI-enabled standalone build."
+                        if getattr(sys, "frozen", False)
+                        else ""
+                    )
+                    if self.missing
+                    else "Open Search & tag settings."
+                )
+            )
+
+        job.signals.result.connect(ready)
+        self.track(job)
+        self.model.refresh()
+
+    def track(self, job: Job, running: bool = False) -> None:
+        """Retain worker references and connect completion, failure, and UI-state handlers."""
+        self.jobs.add(job)
+        if running:
+            self.running = job
+        job.signals.error.connect(self.error)
+
+        def finished() -> None:
+            """Release completed worker state and update the available controls."""
+            self.jobs.discard(job)
+            if self.running is job:
+                self.running = None
+            self.update_controls()
+            if self.pending_index and self.running is None and not self.closing:
+                self.pending_index = False
+                QTimer.singleShot(0, self.request_index)
+
+        job.signals.finished.connect(finished)
+        self.pool.start(job)
+        self.update_controls()
+
+    def update_controls(self) -> None:
+        """Enable controls only when their required configuration and workers are ready."""
+        busy = bool(self.jobs)
+        ready = self.loaded_config and self.config.enabled and not self.missing and not self.closing
+        self.settings_button.setEnabled(self.loaded_config and not busy and not self.closing)
+        self.index_button.setEnabled(ready and not busy)
+        self.rebuild_button.setEnabled(ready and not busy)
+        self.search_button.setEnabled(self.loaded_config and not busy and not self.closing)
+        self.cancel_button.setEnabled(self.running is not None)
+
+    def error(self, message: str) -> None:
+        """Report an operation failure without modifying original photos."""
+        if not self.closing:
+            self.status.setText(
+                "Operation failed; existing vectors and user organization are retained."
+            )
+            QMessageBox.warning(self, "Local search", message.strip().splitlines()[-1])
+
+    def settings(self) -> None:
+        """Open provider setup and serialize any accepted configuration changes."""
+        manager = CheckpointManager(self.service.assets.parent / "models")
+        dialog = SemanticSettings(self.config, manager, self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        config = dialog.config
+        job = Job(lambda cancel, progress: save_semantic_config(self.service.store, config))
+
+        def ready(_: object) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            self.config = config
+            self.provider = None
+            self.provider_key = ()
+            self.status.setText(
+                "Settings saved. Index library to create or refresh embeddings and tag suggestions."
+            )
+
+        job.signals.result.connect(ready)
+        self.track(job)
+
+    def get_provider(self, config: SemanticConfig) -> EmbeddingProvider:
+        """Reuse a loaded provider only when its configuration fingerprint matches."""
+        key: tuple
+        if self.provider_factory is OpenCLIPProvider:
+            stat = Path(config.checkpoint).stat()
+            key = (
+                config.architecture,
+                config.checkpoint,
+                config.device,
+                stat.st_size,
+                stat.st_mtime_ns,
+            )
+        else:
+            key = (config.architecture, config.checkpoint, config.device)
+        if self.provider is None or self.provider_key != key:
+            self.provider = self.provider_factory(config)
+            self.provider_key = key
+        return self.provider
+
+    def request_index(self) -> None:
+        """Queue enabled local indexing after current work finishes."""
+        if self.closing or not self.loaded_config or not self.config.enabled or self.missing:
+            return
+        if self.running is not None:
+            self.pending_index = True
+            return
+        config = self.config
+
+        def execute(
+            cancel: threading.Event, progress: Callable[[str], None]
+        ) -> tuple[int, int] | None:
+            """Perform the requested cancellable operation in a background worker."""
+            try:
+                return JobJournal(self.service.store).execute(
+                    "semantic_index",
+                    "library",
+                    {},
+                    cancel,
+                    lambda report: self.service.index(
+                        self.get_provider(config), config, cancel, report
+                    ),
+                    progress,
+                )
+            except CancelledError:
+                return None
+
+        job = Job(execute)
+        job.signals.progress.connect(self.status.setText)
+        job.signals.result.connect(
+            lambda result: self.status.setText(
+                "Indexing cancelled; completed photos are saved."
+                if result is None or job.cancel.is_set()
+                else f"Index complete: {result[0]} photos processed, {result[1]} errors. Search or review suggested tags."
+            )
+        )
+        self.status.setText("Loading the local model / indexing images…")
+        self.track(job, running=True)
+
+    def rebuild(self) -> None:
+        """Rebuild the persistent vector snapshot from authoritative saved embeddings."""
+        if self.running or not self.config.enabled or self.missing:
+            return
+        config = self.config
+
+        def execute(cancel: threading.Event, progress: Callable[[str], None]) -> bool:
+            """Perform the requested cancellable operation in a background worker."""
+            try:
+                JobJournal(self.service.store).execute(
+                    "semantic_rebuild",
+                    "library",
+                    {},
+                    cancel,
+                    lambda report: self.service.rebuild(self.get_provider(config).model_id, cancel),
+                    progress,
+                )
+                return True
+            except CancelledError:
+                return False
+
+        job = Job(execute)
+        job.signals.result.connect(
+            lambda result: self.status.setText(
+                "Vector index rebuilt from stored embeddings." if result else "Rebuild cancelled."
+            )
+        )
+        self.status.setText("Rebuilding persistent vector index…")
+        self.track(job, running=True)
+
+    def read_filters(self) -> SearchFilters:
+        """Read and validate structured metadata constraints independently of relevance."""
+        filters = SearchFilters(
+            person=self.person.text().strip(),
+            after=self.after.text().strip(),
+            before=self.before.text().strip(),
+            tags=tuple(s.strip() for s in self.tags.text().split(",") if s.strip()),
+            camera=self.camera.text().strip(),
+            album=self.album.text().strip(),
+            favorites=self.favorites.isChecked(),
+            minimum_rating=self.minimum_rating.value(),
+        )
+        filters.validate()
+        return filters
+
+    def execute_search(self) -> None:
+        """Run a cancellable local query and publish ranked, filtered catalog IDs."""
+        if self.running or not self.loaded_config or self.closing:
+            return
+        try:
+            filters = self.read_filters()
+        except ValueError as error:
+            self.error(str(error))
+            return
+        query, limit, config = self.query.text().strip(), self.limit.value(), self.config
+        if query and (not config.enabled or self.missing):
+            self.status.setText(
+                "Configure and enable a local semantic model first, or clear the concept to use metadata filters."
+            )
+            return
+
+        def execute(
+            cancel: threading.Event, progress: Callable[[str], None]
+        ) -> list[SearchHit] | None:
+            """Perform the requested cancellable operation in a background worker."""
+            try:
+                if not query:
+                    return [
+                        SearchHit(photo.id, 0.0)
+                        for photo in self.service.store.page(limit=limit, filters=filters)
+                    ]
+                return self.service.search(self.get_provider(config), query, filters, cancel, limit)
+            except CancelledError:
+                return None
+
+        job = Job(execute)
+
+        def ready(hits: list[SearchHit] | None) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            if hits is None or job.cancel.is_set() or self.closing:
+                self.status.setText("Search cancelled.")
+                return
+            self.model.filters = filters
+            self.model.ranked_ids = tuple(hit.photo_id for hit in hits)
+            self.model.scores = {hit.photo_id: hit.score for hit in hits} if query else {}
+            self.model.refresh()
+            self.status.setText(
+                f"{len(hits)} results (up to {limit}). "
+                + (
+                    "Ranked by cosine similarity; relevance estimates, not proof of contents."
+                    if query
+                    else "Metadata filters only; no model inference used."
+                )
+            )
+
+        job.signals.result.connect(ready)
+        self.status.setText("Searching locally…")
+        self.track(job, running=True)
+
+    def open_photo(self, index: QtCore.QModelIndex) -> None:
+        """Open the selected row with navigation across the full filtered catalog."""
+        if index.isValid():
+            browse = dict(
+                query="",
+                favorites=False,
+                sort="capture",
+                person_id=None,
+                filters=self.model.filters,
+                ranked_ids=self.model.ranked_ids,
+            )
+            viewer = PhotoViewer(
+                [], index.row(), self.service.store, self.viewer_pool, self, browse=browse
+            )
+            viewer.exec()
+            viewer.deleteLater()
+            self.model.refresh()
+
+    def cancel(self, resume: bool = False) -> None:
+        """Request cancellation after the current non-interruptible operation."""
+        self.pending_index = False
+        if self.running:
+            if not self.running.cancel.is_set():
+                self.running.cancel.resume_on_restart = resume
+            self.running.cancel.set()
+            self.status.setText("Cancelling after the current inference…")
+
+    def shutdown(self) -> None:
+        """Stop new work and preserve unfinished local indexing for restart."""
+        self.closing = True
+        self.cancel(resume=True)

@@ -1,0 +1,54 @@
+name: Tests and release checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 desktop-file-utils
+      - run: python -m pip install -c packaging/constraints-release.txt -e '.[dev,release]'
+      - run: pytest -q
+      - run: ruff check src tests packaging
+      - run: ruff format --check src tests packaging
+      - run: mypy src/focal tests packaging
+      - run: python packaging/check_conventions.py
+      - run: desktop-file-validate packaging/img.desktop
+      - run: img --smoke-test
+      - run: python packaging/release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist-${{ matrix.python }}
+          path: dist/
+  appdir:
+    runs-on: ubuntu-24.04
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0
+      - run: python -m pip install -c packaging/constraints-release.txt -e '.[release]'
+      - run: python packaging/build_appdir.py
+      - run: dist/img-0.1.0.AppDir/AppRun --version
+      - run: dist/img-0.1.0.AppDir/AppRun --smoke-test
+      - run: tar -C dist -czf dist/img-AppDir-x86_64.tar.gz img-0.1.0.AppDir
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-appdir-x86_64
+          path: dist/img-AppDir-x86_64.tar.gz

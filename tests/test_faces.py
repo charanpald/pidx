@@ -1,0 +1,511 @@
+"""Verify faces behavior with synthetic local fixtures."""
+
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import replace
+from pathlib import Path
+from typing import NoReturn
+
+import pytest
+from PIL import Image
+from sqlalchemy import select
+from test_core import dataset
+
+from focal.ai.clustering import normalize
+from focal.ai.faces import FaceService
+from focal.ai.models import Detection, FaceConfig, load_config, save_config
+from focal.core.scanner import scan
+from focal.database.store import Face, FaceRejection, Store
+
+
+class FakeProvider:
+    """Return deterministic detections without loading or downloading model weights."""
+
+    model_id = "synthetic-v1"
+
+    def __init__(self) -> None:
+        """Start the deterministic test provider with no recorded inference calls."""
+        self.calls = 0
+
+    def detect(self, image: Image.Image) -> list[Detection]:
+        """Return deterministic face boxes and embeddings for the synthetic image."""
+        self.calls += 1
+        pixel = image.getpixel((0, 0))
+        assert isinstance(pixel, tuple), "Synthetic provider expects an RGB image"
+        vector = (3.0, 0.0, 0.0) if pixel[0] < 45 else (0.0, 4.0, 0.0)
+        return [Detection((0.1, 0.1, 0.6, 0.7), vector, 0.99)]
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> tuple[Store, FaceService, Path]:
+    """Prepare synthetic catalog records and injected local services for a test."""
+    root = tmp_path / "photos"
+    dataset(root)
+    store = Store(tmp_path / "catalog.sqlite")
+    # These tests exercise grouping/corrections independently of the minimum-size filter.
+    save_config(store, FaceConfig(minimum_faces=1))
+    scan(store, root, tmp_path / "cache", threading.Event())
+    return store, FaceService(store), root
+
+
+def test_index_cluster_and_cache(library: tuple[Store, FaceService, Path]) -> None:
+    """Verify index cluster and cache."""
+
+    # Arrange
+    store, service, _ = library
+    provider = FakeProvider()
+
+    # Act
+    index_result = service.index(provider, threading.Event())
+
+    # Assert
+    assert index_result == (4, 0)
+
+    # Act
+    cluster_result = service.cluster(0.7, threading.Event())
+
+    # Assert
+    assert cluster_result == 4
+
+    # Act
+    people = service.people()
+
+    # Assert
+    assert [card.count for card in people] == [2, 2]
+    assert all(card.name.startswith("Person ") for card in people)
+
+    # Act
+    with store.session() as session:
+        faces = list(session.scalars(select(Face)))
+
+    # Assert
+    assert len(faces) == 4
+    for face in faces:
+        assert sum(
+            v * v for v in json.loads(Path(face.embedding_path).read_text())
+        ) == pytest.approx(1)
+        assert Path(face.thumbnail).exists()
+        assert face.model_id == provider.model_id
+        assert Path(face.embedding_path).stat().st_mode & 0o077 == 0
+
+    # Act
+    index_result_2 = service.index(provider, threading.Event())
+
+    # Assert
+    assert index_result_2 == (0, 0)
+    assert provider.calls == 4
+
+    # Act
+    cluster_result_2 = service.cluster(0.7, threading.Event())
+
+    # Assert
+    assert cluster_result_2 == 0
+    assert store.count(person_id=people[0].id) == 2
+    assert len(store.page(person_id=people[0].id)) == 2
+
+
+def test_corrections_survive_regroup_and_reprocessing(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """Verify corrections survive regroup and reprocessing."""
+
+    # Arrange
+    store, service, _ = library
+    provider = FakeProvider()
+    service.index(provider, threading.Event())
+    service.cluster(0.7, threading.Event())
+    alice = service.people()[0]
+    service.rename(alice.id, "Alice")
+    faces = service.faces(person_id=alice.id)
+
+    # Act
+    separated = service.assign([faces[0].id], reject_current=True)
+
+    # Assert
+    assert separated != alice.id
+    with store.session() as session:
+        assert session.get_one(FaceRejection, (faces[0].id, alice.id))
+
+    # Arrange
+    service.ignore([faces[1].id])
+
+    # Act
+    service.cluster(0.1, threading.Event(), regroup=True)
+
+    # Assert
+    assert service.faces(person_id=separated)[0].locked
+    assert not service.faces(person_id=alice.id)
+    # Missing assets trigger re-inference, preserving the same IDs and all user corrections.
+    # Arrange
+    with store.session() as session:
+        face = session.get_one(Face, faces[0].id)
+        Path(face.embedding_path).write_text("corrupt")
+    service.index(provider, threading.Event())
+
+    # Act
+    service.cluster(0.1, threading.Event(), regroup=True)
+
+    # Assert
+    with store.session() as session:
+        assert session.get_one(Face, faces[0].id).person_id == separated
+        assert session.get_one(Face, faces[1].id).ignored
+        assert session.get_one(FaceRejection, (faces[0].id, alice.id))
+    # Ignoring never deletes a detection; restoration is explicit.
+    # Act
+    service.ignore([faces[1].id], False)
+
+    # Assert
+    assert service.faces(person_id=alice.id)[0].locked
+
+    # Act
+    reopened = FaceService(Store(Path(str(store.engine.url.database))))
+
+    # Assert
+    assert any(card.name == "Alice" for card in reopened.people())
+
+
+def test_merge_persists_and_reject_is_not_undone(library: tuple[Store, FaceService, Path]) -> None:
+    """Verify merge persists and reject is not undone."""
+
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    a, b = service.people()
+    face = service.faces(person_id=a.id)[0]
+    split = service.assign([face.id], reject_current=True)
+
+    # Act
+    service.merge(split, a.id)
+
+    # Assert
+    with store.session() as session:
+        assert session.get_one(Face, face.id).person_id == a.id
+        assert session.get_one(Face, face.id).locked
+        assert session.get(FaceRejection, (face.id, a.id)) is None
+
+    # Arrange
+    service.merge(a.id, b.id)
+
+    # Act
+    service.cluster(0.99, threading.Event(), regroup=True)
+
+    # Assert
+    assert len(service.people()) == 1
+    assert service.people()[0].count == 4
+
+    # Act / Assert
+    with pytest.raises(ValueError):
+        service.merge(b.id, b.id)
+
+
+def test_same_photo_faces_never_auto_merge(library: tuple[Store, FaceService, Path]) -> None:
+    """Verify same photo faces never auto merge."""
+
+    # Arrange
+    _, service, _ = library
+
+    class Twins(FakeProvider):
+        """Represent twins state and behavior."""
+
+        def detect(self, image: Image.Image) -> list[Detection]:
+            """Return deterministic face boxes and embeddings for the synthetic image."""
+            return [
+                Detection((0.0, 0.0, 0.4, 0.8), (1.0, 0.0), 0.9),
+                Detection((0.5, 0.0, 0.9, 0.8), (1.0, 0.0), 0.9),
+            ]
+
+    service.index(Twins(), threading.Event())
+
+    # Act
+    service.cluster(0.7, threading.Event())
+    people = service.people()
+
+    # Assert
+    assert len(people) == 2
+    assert all(card.count == 4 for card in people)
+
+
+def test_zero_faces_cache_failure_retry_and_cancellation(
+    library: tuple[Store, FaceService, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify zero faces cache failure retry and cancellation."""
+
+    # Arrange
+    store, service, _ = library
+
+    class Empty(FakeProvider):
+        """Represent empty state and behavior."""
+
+        def detect(self, image: Image.Image) -> list[Detection]:
+            """Return deterministic face boxes and embeddings for the synthetic image."""
+            self.calls += 1
+            return []
+
+    provider = Empty()
+
+    # Act
+    index_result = service.index(provider, threading.Event())
+
+    # Assert
+    assert index_result == (4, 0)
+
+    # Act
+    index_result_2 = service.index(provider, threading.Event())
+
+    # Assert
+    assert index_result_2 == (0, 0)
+    assert provider.calls == 4
+    assert not service.people()
+
+    # Arrange
+    provider.model_id = "synthetic-v2"
+
+    def broken(image: Image.Image) -> NoReturn:
+        """Simulate provider failure without modifying completed catalog work."""
+        raise ValueError("inference failed")
+
+    monkeypatch.setattr(provider, "detect", broken)
+
+    # Act
+    index_result_3 = service.index(provider, threading.Event())
+
+    # Assert
+    assert index_result_3 == (0, 4)
+
+    # Arrange
+    replacement = FakeProvider()
+    replacement.model_id = "synthetic-v2"
+    cancel = threading.Event()
+
+    # Act
+    index_result_4 = service.index(replacement, cancel, lambda _: cancel.set())
+
+    # Assert
+    assert index_result_4 == (1, 0)
+
+    # Arrange
+    cancel.clear()
+
+    # Act
+    index_result_5 = service.index(replacement, cancel)
+
+    # Assert
+    assert index_result_5 == (3, 0)
+
+    # Act
+    cluster_result = service.cluster(0.7, cancel)
+
+    # Assert
+    assert cluster_result == 4
+    assert store.count() == 4
+
+
+def test_model_version_and_changed_files_keep_corrections_history(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """Verify model version and changed files keep corrections history."""
+
+    # Arrange
+    store, service, root = library
+    provider = FakeProvider()
+    service.index(provider, threading.Event())
+    service.cluster(0.7, threading.Event())
+    person = service.people()[0]
+    service.rename(person.id, "Alice")
+    old_face = service.faces(person_id=person.id)[0]
+    with store.session() as session:
+        path = session.get_one(Face, old_face.id).photo_id
+    photo = next(photo for photo in store.page() if photo.id == path)
+    Image.new("RGB", (300, 200), "white").save(photo.path)
+
+    # Act
+    scan(store, root, root.parent / "cache", threading.Event())
+
+    # Assert
+    assert not service.faces(photo_id=photo.id)
+
+    # Act
+    service.index(provider, threading.Event())
+
+    # Assert
+    with store.session() as session:
+        assert session.get_one(Face, old_face.id).locked
+        assert not session.get_one(Face, old_face.id).active
+    # Incompatible model spaces form new anonymous groups; old corrections remain archived.
+    # Arrange
+    provider.model_id = "different-model"
+    service.index(provider, threading.Event())
+
+    # Act
+    service.cluster(0.7, threading.Event())
+
+    # Assert
+    assert all(face.name != "Alice" for face in service.faces(photo_id=photo.id))
+
+
+def test_model_settings_are_optional_and_licenses_required(tmp_path: Path) -> None:
+    """Verify model settings are optional and licenses required."""
+
+    # Arrange
+    store = Store(tmp_path / "db")
+
+    # Act
+    observed_load_config_1 = load_config(store)
+
+    # Assert
+    assert not observed_load_config_1.enabled
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="license"):
+        save_config(store, FaceConfig(enabled=True))
+
+    # Arrange
+    detector, recognizer = tmp_path / "det.onnx", tmp_path / "rec.onnx"
+    detector.write_bytes(b"synthetic")
+    recognizer.write_bytes(b"synthetic")
+    config = FaceConfig(
+        enabled=True,
+        detector=str(detector),
+        recognizer=str(recognizer),
+        license_accepted=True,
+        license_note="Synthetic local fixtures, test use",
+    )
+    save_config(store, config)
+
+    # Act
+    observed_load_config_2 = load_config(store)
+
+    # Assert
+    assert observed_load_config_2 == config
+
+    # Arrange
+    save_config(store, replace(config, enabled=False))
+
+    # Act
+    observed_load_config_3 = load_config(store)
+
+    # Assert
+    assert not observed_load_config_3.enabled
+
+
+@pytest.mark.parametrize("values", [(), (0.0, 0.0), (float("nan"), 1.0), (float("inf"),)])
+def test_invalid_embeddings_rejected(values: tuple[float, ...]) -> None:
+    """Verify empty, zero-length, NaN and infinite embedding vectors are rejected."""
+
+    # Arrange
+    # Act / Assert
+    with pytest.raises(ValueError):
+        normalize(values)
+
+
+def test_bad_detection_leaves_no_partial_face_assets(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """Verify bad detection leaves no partial face assets."""
+
+    # Arrange
+    _, service, _ = library
+
+    class Bad(FakeProvider):
+        """Represent bad state and behavior."""
+
+        def detect(self, image: Image.Image) -> list[Detection]:
+            """Return deterministic face boxes and embeddings for the synthetic image."""
+            return [
+                Detection((0.0, 0.0, 0.4, 0.8), (1.0, 0.0), 0.9),
+                Detection((0.5, 0.0, 0.9, 0.8), (0.0, 0.0), 0.9),
+            ]
+
+    # Act
+    index_result = service.index(Bad(), threading.Event())
+
+    # Assert
+    assert index_result == (0, 4)
+    assert not list(service.assets.iterdir())
+
+    # Act
+    index_result_2 = service.index(FakeProvider(), threading.Event())
+
+    # Assert
+    assert index_result_2 == (4, 0)
+    assert len(list(service.assets.iterdir())) == 8
+
+
+def test_upgrade_from_phase1_catalog(library: tuple[Store, FaceService, Path]) -> None:
+    """Verify upgrade from phase1 catalog."""
+
+    # Arrange
+    store, _, _ = library
+    photo = store.page()[0]
+
+    # Act
+    store.favorite(photo.id)
+    with store.engine.begin() as connection:
+        for table in ("face_rejections", "face_runs", "faces", "people", "settings"):
+            connection.exec_driver_sql(f"DROP TABLE {table}")
+        connection.exec_driver_sql("UPDATE alembic_version SET version_num='0002_catalog_indexes'")
+    store.engine.dispose()
+    upgraded = Store(Path(str(store.engine.url.database)))
+
+    # Assert
+    assert upgraded.page(favorites=True)[0].id == photo.id
+
+    # Arrange
+    service = FaceService(upgraded)
+
+    # Act
+    index_result = service.index(FakeProvider(), threading.Event())
+
+    # Assert
+    assert index_result == (4, 0)
+
+    # Act
+    cluster_result = service.cluster(0.7, threading.Event())
+
+    # Assert
+    assert cluster_result == 4
+
+
+def test_face_processing_never_changes_originals(library: tuple[Store, FaceService, Path]) -> None:
+    """Verify face processing never changes originals."""
+
+    # Arrange
+    _, service, root = library
+    before = {path.name: path.read_bytes() for path in root.iterdir()}
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    first = service.people()[0]
+    service.rename(first.id, "Alice")
+    service.assign([service.faces(person_id=first.id)[0].id], reject_current=True)
+
+    # Act
+    service.cluster(0.1, threading.Event(), regroup=True)
+
+    # Assert
+    assert {path.name: path.read_bytes() for path in root.iterdir()} == before
+
+
+def test_sensitive_catalog_uses_private_permissions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify sensitive catalog uses private permissions."""
+
+    # Arrange
+    from focal.core.paths import xdg_path
+
+    # Act
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    directory = xdg_path("XDG_DATA_HOME", ".local/share")
+    database = directory / "library.sqlite"
+    store = Store(database)
+
+    # Assert
+    assert directory.stat().st_mode & 0o077 == 0
+    assert database.stat().st_mode & 0o077 == 0
+
+    # Cleanup
+    store.engine.dispose()

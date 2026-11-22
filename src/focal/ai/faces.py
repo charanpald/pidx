@@ -1,0 +1,539 @@
+"""Transactional local face indexing and persistent, user-correctable identities."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import threading
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageOps
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.sql.elements import ColumnElement
+
+from focal.ai.clustering import cosine, normalize, read_embedding
+from focal.ai.models import FaceProvider
+from focal.database.store import (
+    Face,
+    FaceRejection,
+    FaceRun,
+    Person,
+    Photo,
+    Store,
+    supported_people,
+)
+
+log = logging.getLogger(__name__)
+
+
+def visible_faces() -> tuple[ColumnElement[bool], ...]:
+    """Return shared visibility constraints for current face detections."""
+    return (
+        Face.active.is_(True),
+        Face.source_checksum == Photo.checksum,
+        Photo.missing.is_(False),
+        Photo.trashed.is_(False),
+    )
+
+
+@dataclass(frozen=True)
+class PersonCard:
+    """Present an identity, current face support, and its representative crop."""
+
+    id: int
+    name: str
+    count: int
+    thumbnail: str
+
+
+@dataclass(frozen=True)
+class FaceCard:
+    """Present a face detection with identity, box, and correction/review state."""
+
+    id: int
+    photo_id: int
+    person_id: int | None
+    name: str
+    thumbnail: str
+    box: tuple[float, float, float, float]
+    locked: bool
+    ignored: bool
+    auto_ignored: bool = False
+
+
+class FaceService:
+    """Index local detections and preserve user identity corrections across regrouping."""
+
+    def __init__(self, store: Store, assets: Path | None = None) -> None:
+        """Bind face corrections and private external assets to the injected catalog."""
+        self.store = store
+        self.assets = assets or Path(str(store.engine.url.database)).parent / "faces"
+
+    def people(
+        self, offset: int = 0, limit: int = 100, include_ignored: bool = False
+    ) -> list[PersonCard]:
+        """Page supported identities using current, available, non-manually-ignored face support."""
+        statement = (
+            select(Person.id, Person.name, func.count(Face.id), func.min(Face.id))
+            .join(Face, Face.person_id == Person.id)
+            .join(Photo, Photo.id == Face.photo_id)
+            .where(*visible_faces(), Person.merged_into.is_(None))
+            .group_by(Person.id)
+            .order_by(Person.name, Person.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        if not include_ignored:
+            statement = statement.where(
+                Face.person_id.in_(supported_people(self.store.minimum_faces()))
+            )
+        with self.store.session() as session:
+            return [
+                PersonCard(
+                    pid,
+                    name or f"Person {pid}",
+                    count,
+                    str(session.scalar(select(Face.thumbnail).where(Face.id == face_id)) or ""),
+                )
+                for pid, name, count, face_id in session.execute(statement)
+            ]
+
+    def faces(
+        self,
+        person_id: int | None = None,
+        photo_id: int | None = None,
+        offset: int = 0,
+        limit: int = 100,
+        include_ignored: bool = False,
+    ) -> list[FaceCard]:
+        """Page current detections with derived small-group suppression and explicit review overrides."""
+        supported = Face.person_id.in_(supported_people(self.store.minimum_faces()))
+        statement = (
+            select(Face, Person.name, supported)
+            .outerjoin(Person, Face.person_id == Person.id)
+            .join(Photo, Photo.id == Face.photo_id)
+            .where(*visible_faces())
+        )
+        if person_id is not None:
+            statement = statement.where(Face.person_id == person_id)
+        if photo_id is not None:
+            statement = statement.where(Face.photo_id == photo_id)
+        if not include_ignored:
+            statement = statement.where(Face.ignored.is_(False), supported)
+        statement = statement.order_by(Face.id).offset(offset).limit(limit)
+        with self.store.session() as session:
+            return [
+                FaceCard(
+                    face.id,
+                    face.photo_id,
+                    face.person_id,
+                    name or (f"Person {face.person_id}" if face.person_id else "Unassigned"),
+                    face.thumbnail,
+                    (face.x1, face.y1, face.x2, face.y2),
+                    face.locked,
+                    face.ignored,
+                    not bool(is_supported),
+                )
+                for face, name, is_supported in session.execute(statement)
+            ]
+
+    def rename(self, person_id: int, name: str) -> None:
+        """Persist an explicit identity name so derived support suppression cannot hide it."""
+        name = name.strip()
+        if not name or len(name) > 200:
+            raise ValueError("Enter a name of 1–200 characters")
+        with self.store.session.begin() as session:
+            person = session.get(Person, person_id)
+            if person is None or person.merged_into is not None:
+                raise ValueError("Person no longer exists")
+            person.name = name
+            # Naming a group confirms its existing membership, not later suggestions.
+            session.execute(update(Face).where(Face.person_id == person_id).values(locked=True))
+
+    def assign(
+        self, face_ids: list[int], person_id: int | None = None, reject_current: bool = False
+    ) -> int:
+        """Lock selected faces to an identity and retain negative matches when rejecting a prior assignment."""
+        if not face_ids:
+            raise ValueError("Select at least one face")
+        with self.store.session.begin() as session:
+            person = session.get(Person, person_id) if person_id is not None else Person(name="")
+            if person is None or person.merged_into is not None:
+                raise ValueError("Target person no longer exists")
+            session.add(person)
+            session.flush()
+            for face_id in set(face_ids):
+                face = session.get(Face, face_id)
+                if face is None:
+                    raise ValueError("Face no longer exists")
+                if reject_current and face.person_id is not None and face.person_id != person.id:
+                    session.merge(FaceRejection(face_id=face.id, person_id=face.person_id))
+                session.execute(
+                    delete(FaceRejection).where(
+                        FaceRejection.face_id == face.id, FaceRejection.person_id == person.id
+                    )
+                )
+                face.person_id, face.locked, face.ignored = person.id, True, False
+            return person.id
+
+    def confirm(self, face_ids: list[int]) -> None:
+        """Lock selected suggested face assignments as authoritative user corrections."""
+        with self.store.session.begin() as session:
+            session.execute(update(Face).where(Face.id.in_(face_ids)).values(locked=True))
+
+    def ignore(self, face_ids: list[int], ignored: bool = True) -> None:
+        """Apply or restore explicit manual ignores without deriving permanent small-group ignores."""
+        with self.store.session.begin() as session:
+            session.execute(
+                update(Face).where(Face.id.in_(face_ids)).values(ignored=ignored, locked=True)
+            )
+
+    def merge(self, source_id: int, target_id: int) -> None:
+        """Merge compatible identities while retaining locks and resolving prior negative matches."""
+        if source_id == target_id:
+            raise ValueError("Choose a different target person")
+        with self.store.session.begin() as session:
+            source, target = session.get(Person, source_id), session.get(Person, target_id)
+            if source is None or target is None or source.merged_into or target.merged_into:
+                raise ValueError("Source or target person no longer exists")
+            # Transfer negative constraints, preserving uniqueness when both targets were rejected.
+            session.connection().exec_driver_sql(
+                "INSERT OR IGNORE INTO face_rejections (face_id,person_id) "
+                "SELECT face_id,? FROM face_rejections WHERE person_id=?",
+                (target_id, source_id),
+            )
+            session.execute(delete(FaceRejection).where(FaceRejection.person_id == source_id))
+            session.execute(
+                update(Face)
+                .where(Face.person_id.in_([source_id, target_id]))
+                .values(person_id=target_id, locked=True)
+            )
+            session.execute(
+                delete(FaceRejection).where(
+                    FaceRejection.person_id == target_id,
+                    FaceRejection.face_id.in_(select(Face.id).where(Face.person_id == target_id)),
+                )
+            )
+            if not target.name and source.name:
+                target.name = source.name
+            source.merged_into = target_id
+
+    def index(
+        self,
+        provider: FaceProvider,
+        cancel: threading.Event,
+        progress: Callable[[str], None] = lambda _: None,
+    ) -> tuple[int, int]:
+        """Infer current photos with an injected local provider and checksum-specific caching.
+
+        Return ``(indexed, errors)``. Keep embeddings and crops in private external storage and
+        preserve compatible manual corrections; originals are read-only and weights never download.
+        """
+        self.assets.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.assets.chmod(0o700)
+        done = errors = last_id = 0
+        with self.store.session() as session:
+            upper_id = session.scalar(select(func.max(Photo.id))) or 0
+        while not cancel.is_set():
+            with self.store.session() as session:
+                batch = list(
+                    session.scalars(
+                        select(Photo)
+                        .where(
+                            Photo.id > last_id,
+                            Photo.id <= upper_id,
+                            Photo.missing.is_(False),
+                            Photo.trashed.is_(False),
+                        )
+                        .order_by(Photo.id)
+                        .limit(50)
+                    )
+                )
+            if not batch:
+                break
+            for photo in batch:
+                if cancel.is_set():
+                    return done, errors
+                last_id = photo.id
+                try:
+                    with self.store.session() as session:
+                        run = session.get(FaceRun, (photo.id, provider.model_id))
+                        cached = bool(run and run.source_checksum == photo.checksum)
+                        if cached:
+                            records = list(
+                                session.scalars(
+                                    select(Face).where(
+                                        Face.photo_id == photo.id,
+                                        Face.model_id == provider.model_id,
+                                        Face.source_checksum == photo.checksum,
+                                    )
+                                )
+                            )
+                            cached = all(
+                                Path(f.embedding_path).is_file() and Path(f.thumbnail).is_file()
+                                for f in records
+                            )
+                    if cached:
+                        try:
+                            cached = all(
+                                len(read_embedding(face.embedding_path)) == face.dimensions
+                                for face in records
+                            )
+                        except (OSError, ValueError, TypeError):
+                            cached = False
+                    if cached:
+                        self._activate(photo, provider.model_id)
+                        continue
+                    self._detect(photo, provider, cancel)
+                    if cancel.is_set():
+                        return done, errors
+                    done += 1
+                    progress(f"Faces: indexed {done} photos · {errors} errors · {photo.filename}")
+                except Exception:
+                    errors += 1
+                    log.exception("Face indexing failed for %s", photo.path)
+                    progress(f"Face indexing error: {photo.filename} (see application log)")
+        return done, errors
+
+    def _activate(self, photo: Photo, model_id: str) -> None:
+        """Reactivate cached detections only for the unchanged, available source snapshot."""
+        with self.store.session.begin() as session:
+            current = session.get(Photo, photo.id)
+            if (
+                current is None
+                or current.checksum != photo.checksum
+                or current.missing
+                or current.trashed
+            ):
+                return
+            session.execute(update(Face).where(Face.photo_id == photo.id).values(active=False))
+            session.execute(
+                update(Face)
+                .where(
+                    Face.photo_id == photo.id,
+                    Face.model_id == model_id,
+                    Face.source_checksum == photo.checksum,
+                )
+                .values(active=True)
+            )
+
+    def _detect(self, photo: Photo, provider: FaceProvider, cancel: threading.Event) -> None:
+        """Create face assets and remove only private unreferenced staging files on failure."""
+        created: list[Path] = []
+        obsolete: list[Path] = []
+        committed = False
+        try:
+            committed = self._detect_impl(photo, provider, cancel, created, obsolete)
+        finally:
+            for path in obsolete if committed else created:
+                # Delete only img-generated assets within this service's private directory.
+                if (
+                    path.parent == self.assets
+                    and len(path.stem) == 32
+                    and all(c in "0123456789abcdef" for c in path.stem)
+                ):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        log.warning("Could not remove unreferenced face asset %s", path)
+
+    def _detect_impl(
+        self,
+        photo: Photo,
+        provider: FaceProvider,
+        cancel: threading.Event,
+        created: list[Path],
+        obsolete: list[Path],
+    ) -> bool:
+        # Refuse stale on-disk files; the regular folder scan must index modifications first.
+        """Infer one unchanged photo and commit detections while preserving matching corrections."""
+        before = Path(photo.path).stat()
+        if before.st_size != photo.size or before.st_mtime_ns != photo.mtime_ns:
+            raise OSError("Photo changed; rescan folders before face indexing")
+        with Image.open(photo.path) as source:
+            source.draft("RGB", (2400, 2400))  # JPEG decoder can avoid a full-size intermediate.
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((2400, 2400))
+            detections = sorted(provider.detect(image), key=lambda item: item.box)
+            prepared = []
+            for ordinal, detection in enumerate(detections):
+                if cancel.is_set():
+                    return False
+                vector = normalize(detection.embedding)
+                if len(detection.box) != 4 or not all(math.isfinite(v) for v in detection.box):
+                    raise ValueError("Invalid face bounding box")
+                x1, y1, x2, y2 = [max(0.0, min(1.0, float(v))) for v in detection.box]
+                if (
+                    x2 <= x1
+                    or y2 <= y1
+                    or not math.isfinite(detection.score)
+                    or not 0 <= detection.score <= 1
+                ):
+                    raise ValueError("Invalid face detection")
+                token = uuid.uuid4().hex
+                embedding = self.assets / f"{token}.json"
+                crop_path = self.assets / f"{token}.jpg"
+                created.extend([embedding, crop_path])
+                embedding.write_text(json.dumps(vector))
+                embedding.chmod(0o600)
+                crop = image.crop(
+                    (
+                        int(x1 * image.width),
+                        int(y1 * image.height),
+                        max(int(x1 * image.width) + 1, int(x2 * image.width)),
+                        max(int(y1 * image.height) + 1, int(y2 * image.height)),
+                    )
+                )
+                crop.thumbnail((160, 160))
+                crop.save(crop_path, format="JPEG", quality=90)
+                crop_path.chmod(0o600)
+                prepared.append(
+                    dict(
+                        photo_id=photo.id,
+                        model_id=provider.model_id,
+                        source_checksum=photo.checksum,
+                        ordinal=ordinal,
+                        x1=x1,
+                        y1=y1,
+                        x2=x2,
+                        y2=y2,
+                        score=detection.score,
+                        embedding_path=str(embedding),
+                        dimensions=len(vector),
+                        thumbnail=str(crop_path),
+                    )
+                )
+        after = Path(photo.path).stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise OSError("Photo changed during face inference")
+        if cancel.is_set():
+            return False
+        with self.store.session.begin() as session:
+            current = session.get(Photo, photo.id)
+            if (
+                current is None
+                or current.checksum != photo.checksum
+                or current.missing
+                or current.trashed
+            ):
+                raise OSError("Catalog changed during face inference")
+            session.execute(update(Face).where(Face.photo_id == photo.id).values(active=False))
+            for values in prepared:
+                face = session.scalar(
+                    select(Face).where(
+                        Face.photo_id == photo.id,
+                        Face.model_id == provider.model_id,
+                        Face.source_checksum == photo.checksum,
+                        Face.ordinal == values["ordinal"],
+                    )
+                )
+                if face is None:
+                    session.add(Face(**values))
+                else:
+                    obsolete.extend([Path(face.embedding_path), Path(face.thumbnail)])
+                    # Asset regeneration preserves assignments, ignores and locked corrections.
+                    for key, value in values.items():
+                        setattr(face, key, value)
+                    face.active = True
+            session.merge(
+                FaceRun(
+                    photo_id=photo.id, model_id=provider.model_id, source_checksum=photo.checksum
+                )
+            )
+        return True
+
+    def cluster(
+        self,
+        threshold: float,
+        cancel: threading.Event,
+        progress: Callable[[str], None] = lambda _: None,
+        regroup: bool = False,
+    ) -> int:
+        """Group compatible face embeddings while preserving authoritative user corrections."""
+        if not 0.1 <= threshold <= 0.99:
+            raise ValueError("Invalid similarity threshold")
+        if regroup:
+            with self.store.session.begin() as session:
+                session.execute(
+                    update(Face)
+                    .where(Face.locked.is_(False), Face.ignored.is_(False), Face.active.is_(True))
+                    .values(person_id=None)
+                )
+        count = last_id = 0
+        while not cancel.is_set():
+            with self.store.session() as session:
+                face = session.scalar(
+                    select(Face)
+                    .join(Photo, Face.photo_id == Photo.id)
+                    .where(
+                        *visible_faces(),
+                        Face.id > last_id,
+                        Face.person_id.is_(None),
+                        Face.ignored.is_(False),
+                        Face.locked.is_(False),
+                    )
+                    .order_by(Face.id)
+                    .limit(1)
+                )
+                if face is None:
+                    break
+                last_id = face.id
+                vector = read_embedding(face.embedding_path)
+                rejected = select(FaceRejection.person_id).where(FaceRejection.face_id == face.id)
+                # A fixed representative avoids transitive chains of barely similar faces.
+                representatives = (
+                    select(func.min(Face.id))
+                    .join(Photo, Face.photo_id == Photo.id)
+                    .where(
+                        *visible_faces(),
+                        Face.person_id.is_not(None),
+                        Face.ignored.is_(False),
+                        Face.model_id == face.model_id,
+                        Face.person_id.not_in(rejected),
+                    )
+                    .group_by(Face.person_id)
+                )
+                best_id, best_score = None, threshold
+                for candidate in session.scalars(
+                    select(Face).where(Face.id.in_(representatives)).order_by(Face.id)
+                ).yield_per(128):
+                    if cancel.is_set():
+                        return count
+                    same_photo = session.scalar(
+                        select(Face.id)
+                        .where(
+                            Face.photo_id == face.photo_id,
+                            Face.source_checksum == face.source_checksum,
+                            Face.active.is_(True),
+                            Face.ignored.is_(False),
+                            Face.person_id == candidate.person_id,
+                        )
+                        .limit(1)
+                    )
+                    if same_photo is not None:
+                        continue
+                    score = cosine(vector, read_embedding(candidate.embedding_path))
+                    if score >= best_score:
+                        best_id, best_score = candidate.person_id, score
+            with self.store.session.begin() as session:
+                current = session.get(Face, face.id)
+                if (
+                    current is None
+                    or current.locked
+                    or current.ignored
+                    or current.person_id is not None
+                ):
+                    continue
+                if best_id is None:
+                    person = Person(name="")
+                    session.add(person)
+                    session.flush()
+                    best_id = person.id
+                current.person_id = best_id
+            count += 1
+            progress(f"Grouped {count} faces; suggestions need review")
+        return count

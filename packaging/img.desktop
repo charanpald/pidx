@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=img
+Comment=Browse your local photo library
+Exec=img
+Icon=img
+Terminal=false
+Categories=Graphics;Photography;
+StartupNotify=true

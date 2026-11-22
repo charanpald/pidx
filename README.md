@@ -1,0 +1,120 @@
+# img
+
+A local, non-destructive photo library for Linux, written in Python and Qt 6.
+img imports and rescans folders, indexes metadata, caches thumbnails, browses a virtual grid,
+and displays full-resolution photos. Favorites, filename search, themes, local face recognition,
+People review, semantic search, suggested/manual tags, albums, timeline, offline Places, duplicate
+review, ratings, catalog Trash, monitoring and verified backups are implemented. See [PLAN.md](PLAN.md)
+for implementation status and [the library guide](docs/LIBRARY.md) for the Phase 4 workflow.
+
+## Install and run
+
+Use Python 3.12 or newer with venv/pip. On Debian/Ubuntu the host packages typically include
+`python3-venv libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0`; Fedora and Arch provide equivalent
+Qt graphics/XCB runtime libraries. Qt supports Wayland and X11 when the corresponding platform
+plugins and host libraries are available. Install ExifTool from your distribution for richer metadata.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/img
+```
+
+Install optional HEIF indexing with `.venv/bin/pip install -e '.[heif]'`. Viewer HEIF support also
+uses the optional Pillow codec when the Qt image plugin is unavailable. JPEG, PNG, WebP and TIFF indexing use Pillow; RAW is not
+implemented. Basic photo browsing requires no model weights. No account, root permission or runtime network connection is needed.
+Install dependencies on a connected machine first; use pip wheel bundles for offline installation.
+
+Click **Add folder** or drop a directory into the window. Use **Rescan folders** to reconcile new, modified and missing files. The main toolbar search is
+literal filename matching; the Search sidebar provides semantic and structured search. Double-click or press Enter to open a photo; wheel zooms, dragging pans,
+and arrow keys navigate all matching photos, including unloaded pages. Rotation affects the view only. Right-click to toggle a
+favorite, set ratings, add album memberships or move selected photos to catalog Trash. Thumbnail size
+and theme controls are in the toolbar. Folders are monitored by default, with periodic reconciliation. Discovery and indexing run in the background with a progress bar. Cancel indexing stops after the current file; completed records remain usable.
+
+## Desktop and release builds
+
+Run `.venv/bin/img --install-desktop` to add a per-user application-menu launcher with the bundled
+icon and an absolute executable path. `--version` prints the version; `--smoke-test` checks startup in
+temporary storage. **File**, **View** and **Help** menus expose keyboard shortcuts and About information.
+Use Ctrl+O to add folders, Ctrl+F to focus search, Ctrl+, for settings and F1 for keyboard help. The
+map supports keyboard zoom and a named location-group picker.
+
+Wheel/source and Linux AppDir/AppImage build scripts, tested base dependency constraints, an offline
+Flatpak recipe and CI are included. The base standalone build omits optional AI libraries; use the
+Python installation for the tested face/semantic integrations. See [release instructions](packaging/README.md)
+for artifacts, desktop installation, optional AI bundling and outstanding distribution validation.
+See [performance measurements](docs/PERFORMANCE.md) for the synthetic 100,000-row catalog benchmark.
+
+## Face recognition
+
+Optional face-inference dependencies are installed with `.venv/bin/pip install -e '.[faces]'`.
+Open **People → Face settings**, choose **Buffalo L**, **Buffalo SC** or **Antelope v2**,
+acknowledge the weight license, and click **Download & use**, then **Save** and **Find faces**.
+A custom ONNX-file option remains available. No weights are
+bundled or downloaded automatically. Naming, merge/split, confirm/reject, ignore/restore, person
+photo filtering and optional viewer face boxes are available. **Minimum faces per person** defaults to
+three; smaller automatic groups can be reviewed using **Show ignored groups**.
+
+Follow the [model setup, licensing and correction guide](docs/FACES.md) before enabling recognition.
+Model licenses differ from the application's MIT license. Face matches can be wrong and require review.
+
+## Semantic search and tags
+
+Install CPU-only PyTorch first if desired, then `.venv/bin/pip install -e '.[semantic,vector]'`.
+Open **Search → Search & tag settings**, review the model card, explicitly **Download & use** the
+OpenCLIP checkpoint (or select a matching local safetensors checkpoint), save and choose **Index library**.
+Search natural-language concepts and combine them with people, date, tag, favorite, camera and album
+and minimum-rating filters. Metadata-only search needs no ML model. Missing FAISS uses a slower streaming fallback.
+
+The viewer's **Tags & albums** tab accepts/removes AI suggestions, adds manual tags and manages photo
+album membership. Manual tags and accepted/rejected decisions survive reprocessing. Similarity scores
+are relevance estimates, not proof of image contents. See [docs/SEARCH.md](docs/SEARCH.md) for setup,
+licensing, filters, recovery and limitations.
+
+## Local storage and safety
+
+img retains the previous `focal` storage directories, settings keys, cache markers and internal
+Python package so existing catalogs, model installations and preferences continue to work.
+The `img` command is primary; `focal` remains a compatibility alias.
+
+
+Catalog: `$XDG_DATA_HOME/focal/library.sqlite` (default `~/.local/share/focal`).
+Thumbnails: `$XDG_CACHE_HOME/focal/thumbnails` (default `~/.cache/focal`).
+Theme uses Qt settings under `$XDG_CONFIG_HOME/focal` (default `~/.config/focal`).
+Photo files are never moved, rewritten or deleted. Missing originals are hidden but catalog rows
+remain. Catalog Trash hides entries and allows restoring them without deleting originals. Settings
+provides disk-cache controls, background concurrency, folder watches, job recovery/retry, and catalog/AI
+asset backup and restore. Back up originals separately. The catalog contains sensitive paths, EXIF and
+biometric data; protect your Linux account and backups. Backups are private files, not encrypted.
+See [the library guide](docs/LIBRARY.md) for restoration and safety-snapshot recovery. No telemetry, cloud inference or network listener is included. Public model downloads require explicit user action.
+
+## Development
+
+```sh
+QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
+.venv/bin/ruff check src tests packaging
+.venv/bin/ruff format --check src tests packaging
+.venv/bin/mypy src/focal tests packaging
+.venv/bin/python packaging/check_conventions.py
+.venv/bin/python tests/benchmark_scan.py --count 1000
+.venv/bin/python tests/benchmark_semantic.py --count 1000 --dimensions 512
+```
+
+All maintained Python definitions require meaningful docstrings and complete type annotations. Tests
+use explicit Arrange–Act–Assert phases; workflow scenarios may repeat the cycle and expected-error
+contexts may combine Act/Assert. Ruff, mypy and the convention checker enforce these standards.
+
+Tests generate their own synthetic images and require no downloads. The benchmark reports first
+scan, incremental scan, query time and peak traced Python memory; it is not evidence of 100k-photo
+performance. Qt tests use the offscreen plugin; physical Wayland/X11 rendering needs manual testing.
+See [AGENTS.md](AGENTS.md) for architecture and contribution rules and [packaging/README.md](packaging/README.md)
+for desktop installation and distribution planning.
+
+## AI model licenses and limitations
+
+An optional InsightFace/ONNX face provider is implemented; no model weights ship. Its model selection,
+licensing, privacy, correction persistence and limitations are documented in [docs/FACES.md](docs/FACES.md).
+OpenCLIP setup and checkpoint limitations are documented in [docs/SEARCH.md](docs/SEARCH.md). User corrections survive repeated inference in the same
+model/checksum version; changed models/photos preserve history without blindly transferring identities.
+
+Licensed under MIT; third-party packages retain their own licenses.

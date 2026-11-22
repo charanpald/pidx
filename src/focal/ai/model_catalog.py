@@ -1,0 +1,473 @@
+"""Curated, pinned face-model packs and explicit, cancellable local installation."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import http.client
+import json
+import stat
+import tempfile
+import threading
+import time
+import urllib.request
+import zipfile
+from collections.abc import Callable
+from concurrent.futures import CancelledError
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import IO
+from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+MODEL_GUIDE = (
+    "https://github.com/deepinsight/insightface/blob/master/python-package/docs/model_zoo.md"
+)
+RELEASE = "https://github.com/deepinsight/insightface/releases/download/model-zoo"
+LICENSE_NOTICE = (
+    "InsightFace pretrained weights are for non-commercial research only. "
+    "Other uses require appropriate separate permission. The weights are not covered by img's "
+    "MIT license. Review the upstream terms and confirm your intended use is permitted."
+)
+BLOCK = 256 * 1024
+MAX_MODEL_BYTES = 512 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class ModelPreset:
+    """Describe pinned archive provenance, expected assets, and weight-license information."""
+
+    id: str
+    title: str
+    description: str
+    archive_size: int
+    sha256: str
+    detector: str
+    recognizer: str
+
+    @property
+    def url(self) -> str:
+        """Return the pinned HTTPS release location for this model artifact."""
+        return f"{RELEASE}/{self.id}.zip"
+
+    @property
+    def size_label(self) -> str:
+        """Format the pinned model archive size for the license acknowledgement UI."""
+        return f"{self.archive_size / 1024**2:.0f} MiB"
+
+
+# Official model-zoo release digests/sizes checked on 2026-11-21. No ranking claim is made.
+PRESETS = (
+    ModelPreset(
+        "buffalo_l",
+        "Buffalo L · Recommended",
+        "SCRFD-10GF detector + ResNet50 recognizer. "
+        "The standard starting point; more recognition capacity than the small option.",
+        288621354,
+        "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f",
+        "det_10g.onnx",
+        "w600k_r50.onnx",
+    ),
+    ModelPreset(
+        "buffalo_sc",
+        "Buffalo SC · Small",
+        "SCRFD-500MF detector + MobileFaceNet recognizer. "
+        "Compact choice for limited storage and lighter CPU workloads.",
+        14969382,
+        "57d31b56b6ffa911c8a73cfc1707c73cab76efe7f13b675a05223bf42de47c72",
+        "det_500m.onnx",
+        "w600k_mbf.onnx",
+    ),
+    ModelPreset(
+        "antelopev2",
+        "Antelope v2 · Large",
+        "SCRFD-10GF detector + ResNet100 recognizer. "
+        "Larger recognition network; requires more storage and compute. Accuracy depends on your photos.",
+        360662982,
+        "8e182f14fc6e80b3bfa375b33eb6cff7ee05d8ef7633e738d1c89021dcf0c5c5",
+        "scrfd_10g_bnkps.onnx",
+        "glintr100.onnx",
+    ),
+)
+CATALOG = {preset.id: preset for preset in PRESETS}
+
+
+@dataclass(frozen=True)
+class InstalledModel:
+    """Reference an acknowledged preset and its verified explicit local ONNX files."""
+
+    preset: str
+    detector: Path
+    recognizer: Path
+
+
+@dataclass(frozen=True)
+class DownloadProgress:
+    """Report the stage and byte counts of an explicitly requested installation."""
+
+    stage: str
+    received: int = 0
+    total: int = 0
+
+
+class HTTPSRedirects(HTTPRedirectHandler):
+    """Restrict model-download redirects to HTTPS transport."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        """Permit only HTTPS redirects for explicitly initiated model downloads."""
+        if urlparse(newurl).scheme != "https":
+            raise ValueError("Model downloads require HTTPS redirects")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _check_cancel(cancel: threading.Event) -> None:
+    """Raise cancellation before continuing an explicit model installation."""
+    if cancel.is_set():
+        raise CancelledError("Model installation cancelled")
+
+
+def file_digest(path: Path, cancel: threading.Event) -> str:
+    """Stream and hash an asset while honoring cancellation between blocks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(BLOCK), b""):
+            _check_cancel(cancel)
+            digest.update(block)
+    _check_cancel(cancel)
+    return digest.hexdigest()
+
+
+def download_payload(
+    url: str,
+    destination: Path,
+    size: int,
+    expected_sha256: str,
+    cancel: threading.Event,
+    report: Callable[[DownloadProgress], None],
+    opener: Callable,
+) -> int:
+    """Fetch an explicitly requested HTTPS payload with pinned size and digest validation."""
+    report(DownloadProgress("Downloading", 0, size))
+    request = Request(url, headers={"User-Agent": "img/0.1 model installer"})
+    received = 0
+    digest = hashlib.sha256()
+    last_report = time.monotonic()
+    with opener(request, timeout=15) as response, destination.open("wb") as stream:
+        if urlparse(response.geturl()).scheme != "https":
+            raise ValueError("Model downloads require HTTPS")
+        declared = response.headers.get("Content-Length")
+        if declared is not None and int(declared) != size:
+            raise ValueError("Model download size differs from the pinned release")
+        while True:
+            _check_cancel(cancel)
+            block = response.read(BLOCK)
+            if not block:
+                break
+            received += len(block)
+            if received > size:
+                raise ValueError("Model download exceeds the expected archive size")
+            stream.write(block)
+            digest.update(block)
+            if time.monotonic() - last_report >= 0.1:
+                report(DownloadProgress("Downloading", received, size))
+                last_report = time.monotonic()
+    if received != size or digest.hexdigest() != expected_sha256:
+        raise ValueError("Model archive checksum/size mismatch; no files were installed")
+    return received
+
+
+class ModelManager:
+    """Network is accessed only by install() following a user download action."""
+
+    def __init__(self, root: Path, opener: Callable | None = None) -> None:
+        """Bind private preset storage and the injected urllib-compatible HTTPS opener."""
+        self.root = root
+        self.opener = opener or build_opener(HTTPSRedirects()).open
+
+    def inspect(self, preset_id: str, cancel: threading.Event) -> InstalledModel | None:
+        """Verify an existing local installation without fetching missing weights."""
+        preset = CATALOG[preset_id]
+        directory = self.root / preset.id
+        if directory.is_symlink():
+            return None
+        try:
+            manifest_path = directory / "installation.json"
+            if manifest_path.is_symlink() or manifest_path.stat().st_size > 65536:
+                return None
+            manifest = json.loads(manifest_path.read_text())
+            if manifest["archive_sha256"] != preset.sha256 or manifest["preset"] != preset.id:
+                return None
+            for filename in (preset.detector, preset.recognizer):
+                path = directory / filename
+                if (
+                    path.is_symlink()
+                    or not stat.S_ISREG(path.stat().st_mode)
+                    or not 0 < path.stat().st_size <= MAX_MODEL_BYTES
+                ):
+                    return None
+                if file_digest(path, cancel) != manifest["files"][filename]:
+                    return None
+            return InstalledModel(
+                preset.id, directory / preset.detector, directory / preset.recognizer
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def install(
+        self,
+        preset_id: str,
+        cancel: threading.Event,
+        report: Callable[[DownloadProgress], None] = lambda _: None,
+        *,
+        license_accepted: bool = False,
+    ) -> InstalledModel:
+        """Install explicitly acknowledged weights using verified staging and exclusive locking."""
+        if not license_accepted:
+            raise ValueError("Acknowledge the model-weight license before downloading")
+        preset = CATALOG[preset_id]
+        _check_cancel(cancel)
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.root.chmod(0o700)
+        # Serialize installs across processes. Waiting/cancellation never blocks the GUI thread.
+        with (self.root / f".{preset.id}.lock").open("a") as lock:
+            while True:
+                _check_cancel(cancel)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    report(DownloadProgress("Waiting for another model installer"))
+                    cancel.wait(0.1)
+            try:
+                report(DownloadProgress("Checking installed files"))
+                existing = self.inspect(preset.id, cancel)
+                if existing is not None:
+                    return existing
+                return self._install(preset, cancel, report)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def _install(
+        self,
+        preset: ModelPreset,
+        cancel: threading.Event,
+        report: Callable[[DownloadProgress], None],
+    ) -> InstalledModel:
+        """Perform the locked preset installation and atomically activate verified assets."""
+        with tempfile.TemporaryDirectory(prefix=f".{preset.id}-", dir=self.root) as temporary:
+            staging = Path(temporary)
+            archive = staging / "model.zip"
+            received = download_payload(
+                preset.url, archive, preset.archive_size, preset.sha256, cancel, report, self.opener
+            )
+            report(DownloadProgress("Verifying and unpacking", received, preset.archive_size))
+            package = staging / "package"
+            package.mkdir(mode=0o700)
+            hashes = self._extract(preset, archive, package, cancel)
+            (package / "LICENSE.txt").write_text(f"{LICENSE_NOTICE}\n\nSource: {MODEL_GUIDE}\n")
+            (package / "installation.json").write_text(
+                json.dumps(
+                    dict(
+                        preset=preset.id,
+                        archive_sha256=preset.sha256,
+                        source=preset.url,
+                        files=hashes,
+                        license_notice=LICENSE_NOTICE,
+                    ),
+                    indent=2,
+                )
+            )
+            _check_cancel(cancel)
+            destination = self.root / preset.id
+            if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+                raise ValueError("Model installation target is not a normal directory")
+            previous = staging / "previous"
+            if destination.exists():
+                destination.rename(previous)
+            try:
+                package.rename(destination)
+            except OSError:
+                if previous.exists():
+                    previous.rename(destination)
+                raise
+            report(DownloadProgress("Installed", received, preset.archive_size))
+            return InstalledModel(
+                preset.id, destination / preset.detector, destination / preset.recognizer
+            )
+
+    @staticmethod
+    def _extract(
+        preset: ModelPreset, archive_path: Path, destination: Path, cancel: threading.Event
+    ) -> dict[str, str]:
+        """Extract only permitted, bounded ONNX assets from the verified archive."""
+        hashes = {}
+        with zipfile.ZipFile(archive_path) as archive:
+            members = archive.infolist()
+            for member in members:
+                path = PurePosixPath(member.filename)
+                if (
+                    path.is_absolute()
+                    or ".." in path.parts
+                    or "\\" in member.filename
+                    or stat.S_ISLNK(member.external_attr >> 16)
+                    or member.flag_bits & 1
+                ):
+                    raise ValueError("Unsafe member in model archive")
+            for filename in (preset.detector, preset.recognizer):
+                selected = [m for m in members if PurePosixPath(m.filename).name == filename]
+                if len(selected) != 1 or not 0 < selected[0].file_size <= MAX_MODEL_BYTES:
+                    raise ValueError(f"Expected one valid {filename} in the model archive")
+                digest = hashlib.sha256()
+                received = 0
+                target = destination / filename
+                with archive.open(selected[0]) as source, target.open("wb") as output:
+                    while True:
+                        _check_cancel(cancel)
+                        block = source.read(BLOCK)
+                        if not block:
+                            break
+                        received += len(block)
+                        if received > MAX_MODEL_BYTES:
+                            raise ValueError("Extracted model exceeds the size limit")
+                        output.write(block)
+                        digest.update(block)
+                target.chmod(0o600)
+                hashes[filename] = digest.hexdigest()
+        return hashes
+
+
+@dataclass(frozen=True)
+class CheckpointArtifact:
+    """Describe a pinned paired-encoder checkpoint and its weight-license notice."""
+
+    id: str
+    url: str
+    size: int
+    sha256: str
+    architecture: str
+    license_url: str
+
+
+# Official repository metadata, immutable revision and LFS SHA-256 checked 2026-11-21.
+CLIP_CHECKPOINT = CheckpointArtifact(
+    "clip-vitb32-laion2b",
+    "https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K/resolve/"
+    "1a25a446712ba5ee05982a381eed697ef9b435cf/open_clip_model.safetensors",
+    605143316,
+    "ac4f8c4b88af6d963118cbf40ad93176d092abbedfcb752601ae1866352656e6",
+    "ViT-B-32",
+    "https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K",
+)
+
+
+class CheckpointManager:
+    """Verify and explicitly install a pinned local semantic checkpoint."""
+
+    def __init__(
+        self,
+        root: Path,
+        artifact: CheckpointArtifact = CLIP_CHECKPOINT,
+        opener: Callable | None = None,
+    ) -> None:
+        """Bind a pinned checkpoint, private destination, and injected HTTPS opener."""
+        self.root, self.artifact = root, artifact
+        self.opener = opener or build_opener(HTTPSRedirects()).open
+
+    @property
+    def path(self) -> Path:
+        """Return the private local destination for the pinned checkpoint artifact."""
+        return self.root / self.artifact.id / "model.safetensors"
+
+    def inspect(self, cancel: threading.Event) -> Path | None:
+        """Verify an existing local installation without fetching missing weights."""
+        try:
+            path = self.path
+            if (
+                path.parent.is_symlink()
+                or path.is_symlink()
+                or not path.is_file()
+                or path.stat().st_size != self.artifact.size
+            ):
+                return None
+            return path if file_digest(path, cancel) == self.artifact.sha256 else None
+        except OSError:
+            return None
+
+    def install(
+        self,
+        cancel: threading.Event,
+        report: Callable[[DownloadProgress], None],
+        *,
+        license_accepted: bool = False,
+    ) -> Path:
+        """Install explicitly acknowledged weights using verified staging and exclusive locking."""
+        if not license_accepted:
+            raise ValueError("Acknowledge the checkpoint license before downloading")
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.root.chmod(0o700)
+        with (self.root / ("." + self.artifact.id + ".lock")).open("a") as lock:
+            while True:
+                _check_cancel(cancel)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    cancel.wait(0.1)
+            try:
+                installed = self.inspect(cancel)
+                if installed is not None:
+                    return installed
+                with tempfile.TemporaryDirectory(prefix=".clip-", dir=self.root) as temporary:
+                    package = Path(temporary) / "package"
+                    package.mkdir(mode=0o700)
+                    path = package / "model.safetensors"
+                    artifact = self.artifact
+                    download_payload(
+                        artifact.url,
+                        path,
+                        artifact.size,
+                        artifact.sha256,
+                        cancel,
+                        report,
+                        self.opener,
+                    )
+                    path.chmod(0o600)
+                    (package / "LICENSE.txt").write_text(
+                        f"Model card declares MIT. Review usage limitations: {artifact.license_url}\n"
+                    )
+                    (package / "installation.json").write_text(
+                        json.dumps(
+                            dict(
+                                source=artifact.url,
+                                sha256=artifact.sha256,
+                                architecture=artifact.architecture,
+                            )
+                        )
+                    )
+                    _check_cancel(cancel)
+                    destination = self.path.parent
+                    if destination.is_symlink() or (
+                        destination.exists() and not destination.is_dir()
+                    ):
+                        raise ValueError("Checkpoint installation target is not a normal directory")
+                    previous = Path(temporary) / "previous"
+                    if destination.exists():
+                        destination.rename(previous)
+                    try:
+                        package.rename(destination)
+                    except OSError:
+                        if previous.exists():
+                            previous.rename(destination)
+                        raise
+                    report(DownloadProgress("Installed", artifact.size, artifact.size))
+                    return self.path
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)

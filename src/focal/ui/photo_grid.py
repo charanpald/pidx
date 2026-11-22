@@ -1,0 +1,327 @@
+"""Virtualize catalog pages and bound asynchronous thumbnail caches."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+
+from PySide6 import QtCore, QtGui
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QModelIndex,
+    QPersistentModelIndex,
+    QSize,
+    Qt,
+    QThreadPool,
+    Signal,
+)
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import QListView, QStyledItemDelegate, QStyleOptionViewItem
+
+from focal.core.jobs import Job
+from focal.core.search import SearchFilters
+from focal.core.thumbnails import load_thumbnail
+from focal.database.store import Photo, Store
+
+PAGE_SIZE = 200
+MAX_PAGES = 8
+MAX_ICONS = 256
+
+
+class PhotoModel(QAbstractListModel):
+    """Virtual rows with bounded metadata pages and decoded thumbnail caches."""
+
+    failure = Signal(str)
+    totalChanged = Signal(int)
+
+    def __init__(self, store: Store, pool: QThreadPool) -> None:
+        """Bind the catalog and pool and initialize bounded metadata, icon, and request state."""
+        super().__init__()
+        self.store, self.pool = store, pool
+        self.pages: OrderedDict[int, list[Photo]] = OrderedDict()
+        self.icons: OrderedDict[int, QIcon] = OrderedDict()
+        self.loading: set[int] = set()
+        self.pending: set[int] = set()
+        self.jobs: set[Job] = set()
+        self.query = ""
+        self.favorites = False
+        self.person_id: int | None = None
+        self.filters: SearchFilters | None = None
+        self.ranked_ids: tuple[int, ...] | None = None
+        self.scores: dict[int, float] = {}
+        self.sort_key = "capture"
+        self.fetching = False
+        self.generation = 0
+        self.total = 0
+
+    @property
+    def photos(self) -> list[Photo]:
+        """Cached records only; use photo_at for a global row."""
+        return [photo for page in sorted(self.pages) for photo in self.pages[page]]
+
+    def browse(self) -> dict:
+        """Capture the current immutable filter and ordering state for navigation."""
+        return dict(
+            query=self.query,
+            favorites=self.favorites,
+            sort=self.sort_key,
+            person_id=self.person_id,
+            filters=self.filters,
+            ranked_ids=self.ranked_ids,
+        )
+
+    def selection(self, rows: list[int]) -> tuple[list[int], dict[int, int], dict]:
+        """Snapshot selected rows, displayed photo IDs, and current browse constraints."""
+        known = {}
+        for row in rows:
+            page, offset = divmod(row, PAGE_SIZE)
+            if page in self.pages and offset < len(self.pages[page]):
+                known[row] = self.pages[page][offset].id
+        return list(rows), known, self.browse()
+
+    def resolve_selection(self, snapshot: tuple[list[int], dict[int, int], dict]) -> list[int]:
+        """Resolve uncached selection pages in a worker, retaining IDs already displayed."""
+        rows, known, browse = snapshot
+        wanted: dict[int, list[int]] = {}
+        resolved = dict(known)
+        for row in rows:
+            if row not in known:
+                wanted.setdefault(row // PAGE_SIZE, []).append(row)
+        for page, selected_rows in sorted(wanted.items()):
+            records = self.store.page(page * PAGE_SIZE, PAGE_SIZE, **browse)
+            for row in selected_rows:
+                offset = row % PAGE_SIZE
+                if offset < len(records):
+                    resolved[row] = records[offset].id
+        return list(dict.fromkeys(resolved[row] for row in rows if row in resolved))
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = QModelIndex()
+    ) -> int:
+        """Return the full filtered row count independently of cached pages."""
+        return 0 if parent.isValid() else self.total
+
+    def photo_at(self, row: int) -> Photo | None:
+        """Return a cached global row or request its metadata page asynchronously."""
+        if not 0 <= row < self.total:
+            return None
+        page, offset = divmod(row, PAGE_SIZE)
+        records = self.pages.get(page)
+        if records is None:
+            self.request_page(page)
+            return None
+        self.pages.move_to_end(page)
+        return records[offset] if offset < len(records) else None
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> str | QIcon | None:
+        """Return display metadata or an asynchronously loaded icon for a virtual row."""
+        if not index.isValid():
+            return None
+        photo = self.photo_at(index.row())
+        if photo is None:
+            return "Loading…" if role == Qt.ItemDataRole.DisplayRole else None
+        if role == Qt.ItemDataRole.DisplayRole:
+            return ("★ " if photo.favorite else "") + photo.filename
+        if role == Qt.ItemDataRole.ToolTipRole:
+            score = self.scores.get(photo.id)
+            return (
+                photo.path
+                + f"\nRating: {photo.rating}/5"
+                + (f"\nRelevance estimate (cosine): {score:.3f}" if score is not None else "")
+            )
+        if role == Qt.ItemDataRole.DecorationRole:
+            icon = self.icons.get(photo.id)
+            if icon is not None:
+                self.icons.move_to_end(photo.id)
+                return icon
+            if photo.id not in self.loading:
+                self.load_thumbnail(photo, index.row())
+            return QIcon()
+        return None
+
+    def track(self, job: Job, priority: int) -> None:
+        """Retain worker references and connect completion, failure, and UI-state handlers."""
+        self.jobs.add(job)
+        job.signals.finished.connect(lambda: self.jobs.discard(job))
+        self.pool.start(job, priority)
+
+    def load_thumbnail(self, photo: Photo, row: int) -> None:
+        """Read or regenerate a thumbnail in a worker before publishing its icon."""
+        self.loading.add(photo.id)
+        generation = self.generation
+        job = Job(
+            lambda cancel, progress: load_thumbnail(photo).scaled(
+                256,
+                256,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+
+        def ready(image: QtGui.QImage) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            if generation != self.generation:
+                return
+            self.loading.discard(photo.id)
+            if len(self.icons) >= MAX_ICONS:
+                self.icons.popitem(last=False)
+            self.icons[photo.id] = QIcon(QPixmap.fromImage(image))
+            self.dataChanged.emit(self.index(row), self.index(row))
+
+        job.signals.result.connect(ready)
+
+        def failed(_: object) -> None:
+            """Display the worker failure while retaining existing catalog data."""
+            if generation == self.generation:
+                self.loading.discard(photo.id)
+                if len(self.icons) >= MAX_ICONS:
+                    self.icons.popitem(last=False)
+                self.icons[photo.id] = QIcon()
+                self.dataChanged.emit(self.index(row), self.index(row))
+
+        job.signals.error.connect(failed)
+        self.track(job, 10)
+
+    def request_page(self, page: int) -> None:
+        """Load a missing metadata page without exceeding the bounded page cache."""
+        if page in self.pending:
+            return
+        self.pending.add(page)
+        generation = self.generation
+        query, favorites, sort, person_id = (
+            self.query,
+            self.favorites,
+            self.sort_key,
+            self.person_id,
+        )
+        filters, ranked_ids = self.filters, self.ranked_ids
+        job = Job(
+            lambda cancel, progress: self.store.page(
+                page * PAGE_SIZE, PAGE_SIZE, query, favorites, sort, person_id, filters, ranked_ids
+            )
+        )
+
+        def ready(photos: list[Photo]) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            if generation != self.generation:
+                return
+            self.pending.discard(page)
+            if len(self.pages) >= MAX_PAGES:
+                self.pages.popitem(last=False)
+            self.pages[page] = photos
+            first = page * PAGE_SIZE
+            last = min(first + PAGE_SIZE, self.total) - 1
+            if last >= first:
+                self.dataChanged.emit(self.index(first), self.index(last))
+
+        def failed(message: str) -> None:
+            """Display the worker failure while retaining existing catalog data."""
+            if generation == self.generation:
+                self.pending.discard(page)
+                self.pages[page] = []  # Do not repeatedly retry an error during every repaint.
+                if len(self.pages) > MAX_PAGES:
+                    self.pages.popitem(last=False)
+                self.failure.emit(message)
+
+        job.signals.result.connect(ready)
+        job.signals.error.connect(failed)
+        self.track(job, 5)
+
+    def refresh(self) -> None:
+        """Refresh the current filtered catalog view asynchronously."""
+        for job in self.jobs:
+            job.cancel.set()
+        self.generation += 1
+        generation = self.generation
+        self.beginResetModel()
+        self.pages.clear()
+        self.icons.clear()
+        self.loading.clear()
+        self.pending.clear()
+        self.total = 0
+        self.fetching = True
+        self.endResetModel()
+        query, favorites, sort, person_id = (
+            self.query,
+            self.favorites,
+            self.sort_key,
+            self.person_id,
+        )
+        filters, ranked_ids = self.filters, self.ranked_ids
+        job = Job(
+            lambda cancel, progress: (
+                self.store.count(query, favorites, person_id, filters, ranked_ids),
+                self.store.page(
+                    0, PAGE_SIZE, query, favorites, sort, person_id, filters, ranked_ids
+                ),
+            )
+        )
+
+        def ready(result: tuple[int, list[Photo]]) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            if generation != self.generation:
+                return
+            total, photos = result
+            self.beginResetModel()
+            self.total = total
+            self.pages[0] = photos
+            self.fetching = False
+            self.endResetModel()
+            self.totalChanged.emit(total)
+
+        def failed(message: str) -> None:
+            """Display the worker failure while retaining existing catalog data."""
+            if generation == self.generation:
+                self.fetching = False
+                self.failure.emit(message)
+
+        job.signals.result.connect(ready)
+        job.signals.error.connect(failed)
+        self.track(job, 5)
+
+
+class PhotoDelegate(QStyledItemDelegate):
+    """Reserve a full tile before its asynchronously loaded decoration exists.
+
+    Otherwise QListView's uniform-size cache takes the first empty icon's
+    text-only size and clips every thumbnail when the images arrive.
+    """
+
+    def __init__(self, view: QListView) -> None:
+        """Use the owning grid geometry so asynchronous icons cannot shrink row heights."""
+        super().__init__(view)
+        self.view = view
+
+    def sizeHint(
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        """Reserve stable space for the thumbnail and caption before icons arrive."""
+        return self.view.gridSize()
+
+
+class PhotoGrid(QListView):
+    """Lay out complete asynchronous thumbnails and support keyboard selection."""
+
+    def __init__(self, model: PhotoModel) -> None:
+        """Configure virtual icon layout, stable tile sizing, and keyboard/multiple selection."""
+        super().__init__()
+        self.setModel(model)
+        self.setItemDelegate(PhotoDelegate(self))
+        self.setViewMode(QListView.ViewMode.IconMode)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setLayoutMode(QListView.LayoutMode.Batched)
+        self.setBatchSize(100)
+        self.setUniformItemSizes(True)
+        self.setSpacing(12)
+        self.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
+        self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.resize_thumbnails(160)
+
+    def resize_thumbnails(self, size: int) -> None:
+        """Reserve thumbnail and caption space before scheduling a fresh grid layout."""
+        self.setIconSize(QSize(size, size))
+        self.setGridSize(QSize(size + 24, size + self.fontMetrics().height() + 24))
+        self.scheduleDelayedItemsLayout()

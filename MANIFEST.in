@@ -1,0 +1,6 @@
+include LICENSE README.md PLAN.md AGENTS.md
+recursive-include docs *.md *.json
+recursive-include resources *.svg
+recursive-include packaging *.py *.desktop *.sh AppRun *.md *.json *.xml *.txt
+recursive-include tests *.py
+recursive-include .github/workflows *.yml

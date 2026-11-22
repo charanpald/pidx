@@ -1,0 +1,444 @@
+"""Configure local work, manage caches, and stage verified catalog restores."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from concurrent.futures import CancelledError
+from dataclasses import replace
+from pathlib import Path
+
+from PySide6 import QtGui, QtWidgets
+from PySide6.QtCore import QThreadPool, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from focal.core.cache import ThumbnailCache
+from focal.core.job_journal import JobJournal
+from focal.core.jobs import Job
+from focal.core.settings import AppConfig, load_app_config, save_app_config
+from focal.database.store import BackgroundJob, Store
+from focal.services.backup import BackupService
+from focal.services.library import LibraryService
+from focal.ui.accessibility import label_controls
+
+
+class SettingsDialog(QDialog):
+    """Manage worker limits, library watches, caches, backups, and local job retries."""
+
+    faceSettingsRequested = Signal()
+    semanticSettingsRequested = Signal()
+
+    def __init__(
+        self,
+        store: Store,
+        cache: Path,
+        busy: Callable[[], bool],
+        maintenance: Callable[[bool], None],
+        parent: QtWidgets.QWidget | None = None,
+    ) -> None:
+        """Build advanced controls around injected busy/maintenance guards and local storage."""
+        super().__init__(parent)
+        self.store, self.cache, self.busy, self.maintenance = store, cache, busy, maintenance
+        self.config = AppConfig()
+        self.restart = False
+        self.closing = False
+        self.complete_on_finish = False
+        self.jobs: set[Job] = set()
+        self.running: Job | None = None
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self.journal = JobJournal(store)
+        self.history_rows: list[BackgroundJob] = []
+        self.retry_row: BackgroundJob | None = None
+        self.setWindowTitle("img settings")
+        self.resize(760, 650)
+        layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs, 1)
+        general = QWidget()
+        form = QFormLayout(general)
+        self.monitor = QCheckBox("Watch library folders and reconcile periodically")
+        form.addRow(self.monitor)
+        self.interval = QSpinBox()
+        self.interval.setRange(10, 86400)
+        self.interval.setSuffix(" seconds")
+        form.addRow("Reconciliation interval", self.interval)
+        self.debounce = QSpinBox()
+        self.debounce.setRange(100, 10000)
+        self.debounce.setSuffix(" ms")
+        form.addRow("Filesystem debounce", self.debounce)
+        self.workers = QSpinBox()
+        self.workers.setRange(1, 8)
+        form.addRow("General background workers", self.workers)
+        self.scan_workers = QSpinBox()
+        self.scan_workers.setRange(1, 4)
+        form.addRow("Concurrent folder scans", self.scan_workers)
+        self.distance = QSpinBox()
+        self.distance.setRange(0, 16)
+        form.addRow("Similar-image Hamming distance", self.distance)
+        row = QHBoxLayout()
+        face = QPushButton("Face models / CPU / GPU…")
+        face.clicked.connect(self.faceSettingsRequested.emit)
+        row.addWidget(face)
+        semantic = QPushButton("Semantic models / CPU / GPU…")
+        semantic.clicked.connect(self.semanticSettingsRequested.emit)
+        row.addWidget(semantic)
+        form.addRow(row)
+        note = QLabel(
+            "Each face/semantic provider uses one serialized worker to preserve model reuse and corrections. "
+            "No telemetry, uploads or network listener. Maps are bundled and offline; model downloads remain explicit."
+        )
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.tabs.addTab(general, "Background && privacy")
+        libraries = QWidget()
+        library_layout = QVBoxLayout(libraries)
+        self.folders = QListWidget()
+        self.folders.setAccessibleName("Monitored library folders")
+        library_layout.addWidget(self.folders)
+        row = QHBoxLayout()
+        add = QPushButton("Add folder to library…")
+        add.clicked.connect(self.add_folder)
+        row.addWidget(add)
+        remove = QPushButton("Stop monitoring selected folder")
+        remove.clicked.connect(self.remove_folder)
+        row.addWidget(remove)
+        library_layout.addLayout(row)
+        library_layout.addWidget(
+            QLabel(
+                "Removing a watch keeps catalog records and original files. Use catalog Trash to hide photos."
+            )
+        )
+        self.tabs.addTab(libraries, "Library folders")
+        self.added_folders: list[str] = []
+        cache_page = QWidget()
+        cache_form = QFormLayout(cache_page)
+        self.cache_path = QLineEdit()
+        self.cache_path.setAccessibleName("Thumbnail cache directory")
+        row = QHBoxLayout()
+        row.addWidget(self.cache_path, 1)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self.choose_cache)
+        row.addWidget(browse)
+        cache_form.addRow("Thumbnail cache", row)
+        self.cache_mb = QSpinBox()
+        self.cache_mb.setRange(16, 1048576)
+        self.cache_mb.setSuffix(" MiB")
+        cache_form.addRow("Maximum thumbnail cache", self.cache_mb)
+        clear = QPushButton("Clear thumbnail cache")
+        clear.clicked.connect(self.clear_cache)
+        cache_form.addRow(clear)
+        text = QLabel(
+            "Only managed thumbnails are evicted; visible items regenerate as needed. Face crops, embeddings, "
+            "models and originals are not part of this cache. A new cache location must be empty or already managed by img."
+        )
+        text.setWordWrap(True)
+        cache_form.addRow(text)
+        self.tabs.addTab(cache_page, "Cache")
+        backups = QWidget()
+        backup_layout = QVBoxLayout(backups)
+        self.include_models = QCheckBox("Include selected model weights in backup (can be large)")
+        backup_layout.addWidget(self.include_models)
+        create_backup = QPushButton("Create catalog and asset backup…")
+        create_backup.clicked.connect(self.backup)
+        backup_layout.addWidget(create_backup)
+        restore = QPushButton("Restore backup and restart…")
+        restore.clicked.connect(self.restore)
+        backup_layout.addWidget(restore)
+        note = QLabel(
+            "Backups include catalog organization, face crops and embeddings. Originals, thumbnail caches "
+            "and rebuildable vector snapshots are excluded. Restore is verified and staged, then applied before SQLite "
+            "opens on restart. A before-restore.sqlite safety snapshot is retained; previous assets are not deleted."
+        )
+        note.setWordWrap(True)
+        backup_layout.addWidget(note)
+        backup_layout.addStretch()
+        self.tabs.addTab(backups, "Backup && restore")
+        jobs_page = QWidget()
+        jobs_layout = QVBoxLayout(jobs_page)
+        self.history = QListWidget()
+        self.history.setAccessibleName("Recent local jobs")
+        jobs_layout.addWidget(self.history)
+        row = QHBoxLayout()
+        refresh = QPushButton("Refresh job history")
+        refresh.clicked.connect(self.reload)
+        row.addWidget(refresh)
+        retry = QPushButton("Retry selected failed/cancelled job")
+        retry.clicked.connect(self.retry)
+        row.addWidget(retry)
+        jobs_layout.addLayout(row)
+        self.tabs.addTab(jobs_page, "Jobs")
+        self.status = QLabel("Loading settings…")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.cancel_operation = QPushButton("Cancel current operation")
+        self.cancel_operation.clicked.connect(self.cancel)
+        self.cancel_operation.setEnabled(False)
+        layout.addWidget(self.cancel_operation)
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        label_controls(self)
+        self.reload()
+
+    def track(self, job: Job) -> None:
+        """Retain worker references and connect completion, failure, and UI-state handlers."""
+        self.jobs.add(job)
+        self.running = job
+        self.tabs.setEnabled(False)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
+        self.cancel_operation.setEnabled(True)
+        job.signals.progress.connect(self.status.setText)
+
+        def failed(message: str) -> None:
+            """Display the worker failure while retaining existing catalog data."""
+            self.maintenance(False)
+            if not job.cancel.is_set() and not self.closing:
+                QMessageBox.warning(self, "img settings", message.strip().splitlines()[-1])
+                self.status.setText(
+                    "Operation failed; the live catalog and originals were retained."
+                )
+
+        def finished() -> None:
+            """Release completed worker state and update the available controls."""
+            self.jobs.discard(job)
+            if self.running is job:
+                self.running = None
+            self.tabs.setEnabled(True)
+            self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(not self.jobs)
+            self.cancel_operation.setEnabled(False)
+            if job.cancel.is_set() and not self.complete_on_finish:
+                self.status.setText(
+                    "Operation cancelled; completed indexing and existing data were retained."
+                )
+            if self.complete_on_finish and not self.jobs:
+                self.done(QDialog.DialogCode.Accepted)
+            elif self.closing and not self.jobs:
+                self.maintenance(False)
+                super(SettingsDialog, self).reject()
+
+        job.signals.error.connect(failed)
+        job.signals.finished.connect(finished)
+        self.pool.start(job)
+
+    def reload(self) -> None:
+        """Load current records asynchronously and ignore obsolete view results."""
+        if self.jobs:
+            return
+        job = Job(
+            lambda cancel, progress: (
+                load_app_config(self.store),
+                self.store.folders(),
+                self.journal.history(),
+            )
+        )
+
+        def ready(result: tuple[AppConfig, list[str], list[BackgroundJob]]) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            self.config, folders, self.history_rows = result
+            cfg = self.config
+            self.monitor.setChecked(cfg.monitoring)
+            self.interval.setValue(cfg.reconcile_seconds)
+            self.debounce.setValue(cfg.debounce_ms)
+            self.workers.setValue(cfg.workers)
+            self.scan_workers.setValue(cfg.scan_workers)
+            self.distance.setValue(cfg.similar_distance)
+            self.cache_path.setText(cfg.cache_path or str(self.cache))
+            self.cache_mb.setValue(cfg.cache_mb)
+            self.folders.clear()
+            self.folders.addItems(folders)
+            self.history.clear()
+            for row in self.history_rows:
+                self.history.addItem(
+                    f"{row.kind} · {row.state} · attempt {row.attempts}\n{row.key}\n{row.message}"
+                )
+            self.status.setText(
+                "Settings loaded. Theme and thumbnail size are in the main toolbar."
+            )
+
+        job.signals.result.connect(ready)
+        self.track(job)
+
+    def choose_cache(self) -> None:
+        """Choose an empty or already managed thumbnail cache directory."""
+        path = QFileDialog.getExistingDirectory(self, "Choose empty or managed thumbnail cache")
+        if path:
+            self.cache_path.setText(path)
+
+    def add_folder(self) -> None:
+        """Choose a photo root to import after accepted settings are saved."""
+        path = QFileDialog.getExistingDirectory(self, "Add photo folder")
+        if path:
+            self.added_folders.append(path)
+            self.folders.addItem(path)
+
+    def remove_folder(self) -> None:
+        """Stop future monitoring of a saved root while retaining catalog records and originals."""
+        item = self.folders.currentItem()
+        if item:
+            path = item.text()
+            if path in self.added_folders:
+                self.added_folders.remove(path)
+                self.folders.takeItem(self.folders.row(item))
+                return
+            job = Job(lambda cancel, progress: LibraryService(self.store).remove_folder(path))
+            job.signals.result.connect(lambda _: self.folders.takeItem(self.folders.row(item)))
+            self.track(job)
+
+    def clear_cache(self) -> None:
+        """Evict managed disk thumbnails while retaining originals and private AI assets."""
+        job = Job(lambda cancel, progress: ThumbnailCache(self.store, self.cache).trim(0))
+        job.signals.result.connect(
+            lambda result: self.status.setText(
+                f"Cleared {result[0]} thumbnails ({result[1] / 1024**2:.1f} MiB). Originals and AI assets retained."
+            )
+        )
+        self.track(job)
+
+    def backup(self) -> None:
+        """Choose a destination and create a verified catalog/asset backup in a worker."""
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Create img backup", "img-backup.zip", "img backup (*.zip)"
+        )
+        if filename:
+            include = self.include_models.isChecked()
+            job = Job(
+                lambda cancel, progress: BackupService(self.store).create(
+                    Path(filename), cancel, progress, include
+                )
+            )
+            self.track(job)
+
+    def restore(self) -> None:
+        """Confirm and stage a verified backup or restore selected catalog Trash entries."""
+        if self.busy():
+            QMessageBox.information(
+                self,
+                "Indexing is active",
+                "Wait for background work to finish or cancel it before restoring.",
+            )
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Restore img backup", "", "img backup (*.zip)"
+        )
+        if not filename:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Replace catalog and restart",
+                "Restore this catalog and restart img? "
+                "Current organization will be replaced; original files remain untouched. A safety database snapshot will be retained.",
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        self.maintenance(True)
+
+        def execute(cancel: threading.Event, progress: Callable[[str], None]) -> Path | None:
+            """Perform the requested cancellable operation in a background worker."""
+            try:
+                return BackupService(self.store).prepare_restore(
+                    Path(filename), self.cache, cancel, progress
+                )
+            except CancelledError:
+                return None
+
+        job = Job(execute)
+
+        def ready(result: Path | None) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            if result is not None:
+                self.restart = True
+                self.complete_on_finish = True
+            else:
+                self.maintenance(False)
+                self.status.setText("Restore cancelled; current catalog retained.")
+
+        job.signals.result.connect(ready)
+        self.track(job)
+
+    def retry(self) -> None:
+        """Make a failed or cancelled local operation eligible for an explicit retry."""
+        row = self.history.currentRow()
+        if 0 <= row < len(self.history_rows):
+            job_id = self.history_rows[row].id
+            job = Job(lambda cancel, progress: self.journal.retry(job_id))
+
+            def ready(result: BackgroundJob) -> None:
+                """Apply a completed worker result only to the current view generation."""
+                self.retry_row = result
+                self.complete_on_finish = True
+
+            job.signals.result.connect(ready)
+            self.track(job)
+
+    def cancel(self) -> None:
+        """Request cancellation after the current non-interruptible operation."""
+        if self.running:
+            self.running.cancel.set()
+            self.status.setText("Cancelling after the current operation…")
+
+    def accept(self) -> None:
+        """Validate and save the selected configuration before accepting the dialog."""
+        if self.jobs:
+            return
+        cache_path = self.cache_path.text().strip()
+        if cache_path == str(self.cache) and not self.config.cache_path:
+            cache_path = ""
+        config = replace(
+            self.config,
+            monitoring=self.monitor.isChecked(),
+            reconcile_seconds=self.interval.value(),
+            debounce_ms=self.debounce.value(),
+            workers=self.workers.value(),
+            scan_workers=self.scan_workers.value(),
+            cache_path=cache_path,
+            cache_mb=self.cache_mb.value(),
+            similar_distance=self.distance.value(),
+        )
+        job = Job(lambda cancel, progress: save_app_config(self.store, config))
+
+        def ready(_: object) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            self.config = config
+            self.complete_on_finish = True
+
+        job.signals.result.connect(ready)
+        self.track(job)
+
+    def reject(self) -> None:
+        """Cancel dialog work and wait until workers can release their references safely."""
+        if self.jobs:
+            self.closing = True
+            self.cancel()
+            return
+        self.maintenance(False)
+        super().reject()
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        """Defer closing until referenced background jobs have finished safely."""
+        if self.jobs:
+            self.reject()
+            event.ignore()
+        else:
+            super().closeEvent(event)

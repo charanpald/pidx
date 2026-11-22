@@ -1,0 +1,19 @@
+{
+  "rows": 100000,
+  "synthetic": true,
+  "elapsed_seconds": 6.006,
+  "queries_seconds": {
+    "capture:0": 0.019147,
+    "capture:99800": 0.00796,
+    "filename:0": 0.004894,
+    "filename:99800": 0.016434,
+    "imported:0": 0.005022,
+    "imported:99800": 0.025714,
+    "size:0": 0.005079,
+    "size:99800": 0.024766,
+    "rating:0": 0.004899,
+    "rating:99800": 0.006414
+  },
+  "peak_python_mib": 2.71,
+  "caveat": "Catalog rows only; excludes image decoding, inference, native/Qt allocations and real-photo I/O"
+}

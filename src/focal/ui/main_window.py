@@ -1,0 +1,856 @@
+"""Provide main window operations for the local photo catalog."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import QSettings, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from focal import __version__
+from focal.ai.faces import FaceService
+from focal.ai.semantic_search import SemanticService
+from focal.core.cache import ThumbnailCache
+from focal.core.job_journal import JobJournal
+from focal.core.jobs import Job
+from focal.core.monitor import LibraryMonitor
+from focal.core.scanner import ScanProgress, scan
+from focal.core.settings import AppConfig
+from focal.core.thumbnails import ensure_cache
+from focal.database.store import BackgroundJob, Store
+from focal.services.library import LibraryService
+from focal.ui.accessibility import label_controls, shortcut_text
+from focal.ui.collections_view import CollectionsView
+from focal.ui.people_view import PeopleView
+from focal.ui.photo_grid import PhotoGrid, PhotoModel
+from focal.ui.photo_viewer import PhotoViewer
+from focal.ui.places_view import PlacesView
+from focal.ui.search_view import SearchView
+from focal.ui.settings_view import SettingsDialog
+
+
+class MainWindow(QMainWindow):
+    """Coordinate catalog navigation, background work, and safe application shutdown."""
+
+    def __init__(
+        self,
+        store: Store,
+        cache: Path,
+        config: AppConfig | None = None,
+        default_cache: Path | None = None,
+    ) -> None:
+        """Assemble native views and coordinate injected catalog storage and worker pools."""
+        super().__init__()
+        self.store, self.cache = store, cache
+        self.default_cache = default_cache or cache
+        self.config = config or AppConfig()
+        self.journal = JobJournal(store)
+        self.closing = self.maintenance_mode = False
+        self.extra_section = ""
+        self.pending_folders: set[str] = set()
+        self.cancelled_folders: set[str] = set()
+        self.cache_trim_pending = False
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(4)
+        self.scan_pool = QThreadPool(self)
+        self.scan_pool.setMaxThreadCount(1)
+        self.jobs: set[Job] = set()
+        self.tasks: set[Job] = set()
+        self.active_folders: set[str] = set()
+        self.viewer_pool = QThreadPool(self)
+        self.viewer_pool.setMaxThreadCount(1)
+        self.showing_people = False
+        self.showing_search = False
+        # Retain pre-rebrand preference keys so theme and thumbnail choices survive.
+        self.settings = QSettings("focal", "focal")
+        self.setWindowTitle("img · Your photos, at home")
+        self.resize(1240, 820)
+        self.setAcceptDrops(True)
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QHBoxLayout(central)
+        sidebar_layout = QVBoxLayout()
+        brand = QLabel("◉  img")
+        brand.setStyleSheet("font-size: 30px; font-weight: 700; padding: 20px")
+        sidebar_layout.addWidget(brand)
+        self.sidebar = QListWidget()
+        self.sidebar.setFixedWidth(190)
+        for name in [
+            "All Photos",
+            "Timeline",
+            "People",
+            "Search",
+            "Albums",
+            "Places",
+            "Favorites",
+            "Recently Added",
+            "Duplicates",
+            "Trash",
+            "Settings",
+        ]:
+            self.sidebar.addItem(name)
+        sidebar_layout.addWidget(self.sidebar)
+        sidebar_layout.addWidget(QLabel("Local library · No accounts"))
+        layout.addLayout(sidebar_layout)
+        content = QVBoxLayout()
+        toolbar = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search filenames…")
+        toolbar.addWidget(self.search, 1)
+        self.sort = QComboBox()
+        self.sort.addItems(["Capture date", "Filename", "Recently added", "File size", "Rating"])
+        toolbar.addWidget(self.sort)
+        self.theme = QComboBox()
+        self.theme.addItems(["System", "Light", "Dark"])
+        self.theme.setCurrentText(str(self.settings.value("theme", "System")))
+        self.theme.currentTextChanged.connect(self.apply_theme)
+        toolbar.addWidget(self.theme)
+        self.add = QPushButton("＋ Add folder")
+        self.add.clicked.connect(self.choose_folder)
+        toolbar.addWidget(self.add)
+        self.rescan = QPushButton("Rescan folders")
+        self.rescan.clicked.connect(self.rescan_folders)
+        toolbar.addWidget(self.rescan)
+        content.addLayout(toolbar)
+        self.person_back = QPushButton("← People")
+        self.person_back.setVisible(False)
+        self.person_back.clicked.connect(self.show_people)
+        content.addWidget(self.person_back)
+        self.model = PhotoModel(store, self.pool)
+        self.model.failure.connect(self.show_error)
+        self.grid = PhotoGrid(self.model)
+        self.grid.activated.connect(self.open_photo)
+        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self.context_menu)
+        self.empty = QLabel("Add a folder to start your library")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setMargin(24)
+        content.addWidget(self.empty)
+        content.addWidget(self.grid)
+        self.face_service = FaceService(store)
+        self.people_view = PeopleView(self.face_service, self)
+        self.people_view.setVisible(False)
+        self.people_view.browsePerson.connect(self.browse_person)
+        self.people_view.changed.connect(self.refresh)
+        content.addWidget(self.people_view, 1)
+        self.search_view = SearchView(SemanticService(store), self.pool, self.viewer_pool, self)
+        self.search_view.setVisible(False)
+        content.addWidget(self.search_view, 1)
+        self.collections = {
+            name: CollectionsView(name, store, self.pool, self.viewer_pool, self)
+            for name in ("Albums", "Timeline", "Duplicates", "Trash")
+        }
+        self.places_view = PlacesView(store, self.pool, self.viewer_pool, self)
+        self.extra_views: dict[str, CollectionsView | PlacesView] = {
+            **self.collections,
+            "Places": self.places_view,
+        }
+        for view in self.extra_views.values():
+            view.setVisible(False)
+            content.addWidget(view, 1)
+        for collection in self.collections.values():
+            collection.changed.connect(self.library_changed)
+        self.model.totalChanged.connect(self.update_count)
+        self.progress = QProgressBar()
+        self.progress.setVisible(False)
+        content.addWidget(self.progress)
+        bottom = QHBoxLayout()
+        self.status = QLabel("Add a folder to start. Originals stay where they are.")
+        bottom.addWidget(self.status, 1)
+        self.count_label = QLabel("0 photos")
+        bottom.addWidget(self.count_label)
+        self.cancel_button = QPushButton("Cancel indexing")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_jobs)
+        bottom.addWidget(self.cancel_button)
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(80, 256)
+        slider.setValue(int(str(self.settings.value("thumbnail_size", 160))))
+        slider.setMaximumWidth(150)
+        for grid in [
+            self.grid,
+            self.search_view.grid,
+            *(view.grid for view in self.extra_views.values()),
+        ]:
+            grid.resize_thumbnails(slider.value())
+            slider.valueChanged.connect(grid.resize_thumbnails)
+        slider.valueChanged.connect(lambda value: self.settings.setValue("thumbnail_size", value))
+        bottom.addWidget(slider)
+        content.addLayout(bottom)
+        layout.addLayout(content, 1)
+        self.debounce = QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.setInterval(250)
+        self.debounce.timeout.connect(self.refresh)
+        self.search.textChanged.connect(lambda: self.debounce.start())
+        self.sort.currentIndexChanged.connect(self.refresh)
+        self.sidebar.currentTextChanged.connect(self.section)
+        self.sidebar.setCurrentRow(0)
+        self.apply_theme(self.theme.currentText())
+        QApplication.styleHints().colorSchemeChanged.connect(
+            lambda _: self.apply_theme(self.theme.currentText())
+        )
+        self.sidebar.setAccessibleName("Library sections")
+        self.search.setAccessibleName("Search photo filenames")
+        self.sort.setAccessibleName("Sort photos")
+        self.theme.setAccessibleName("Color theme")
+        slider.setAccessibleName("Thumbnail size")
+        self.grid.setAccessibleName("Photo library")
+        self.progress.setAccessibleName("Indexing progress")
+        file_menu = self.menuBar().addMenu("&File")
+        view_menu = self.menuBar().addMenu("&View")
+        help_menu = self.menuBar().addMenu("&Help")
+
+        def action(
+            menu: QtWidgets.QMenu, title: str, key: str, callback: Callable[[], object]
+        ) -> None:
+            """Add a named menu action with its keyboard shortcut and callback."""
+            item = QAction(title, self)
+            if key:
+                item.setShortcut(QKeySequence(key))
+            item.triggered.connect(callback)
+            menu.addAction(item)
+
+        action(file_menu, "Add &folder…", "Ctrl+O", self.choose_folder)
+        action(file_menu, "&Settings…", "Ctrl+,", self.settings_dialog)
+        action(file_menu, "&Quit", "Ctrl+Q", self.close)
+        action(view_menu, "Focus &search", "Ctrl+F", self.focus_search)
+        action(view_menu, "All Photos", "Alt+1", lambda: self.sidebar.setCurrentRow(0))
+        action(view_menu, "People", "Alt+2", lambda: self.sidebar.setCurrentRow(2))
+        action(view_menu, "Search", "Alt+3", lambda: self.sidebar.setCurrentRow(3))
+        action(
+            help_menu,
+            "&Keyboard shortcuts",
+            "F1",
+            lambda: QMessageBox.information(self, "Keyboard shortcuts", shortcut_text()),
+        )
+        action(
+            help_menu,
+            "&About img",
+            "",
+            lambda: QMessageBox.about(
+                self,
+                "About img",
+                f"img {__version__}\nLocal, non-destructive photo management for Linux.\nMIT license. Maps: Natural Earth, public domain.\nOptional model weights have their own licenses.\nNo telemetry or cloud inference.",
+            ),
+        )
+        label_controls(self)
+        self.model.refresh()
+        self.monitor = LibraryMonitor(self.pool, self)
+        self.monitor.changed.connect(lambda folder: self.import_folder(Path(folder)))
+        self.apply_config(self.config)
+        startup = Job(lambda cancel, progress: self.journal.recover())
+        startup.signals.result.connect(self.recover_jobs)
+        self.run_task(startup)
+        self.cache_timer = QTimer(self)
+        self.cache_timer.setInterval(60000)
+        self.cache_timer.timeout.connect(self.trim_cache)
+        self.cache_timer.start()
+        if self.config.monitoring:
+            self.rescan_folders()
+
+    def focus_search(self) -> None:
+        """Focus the available filename or concept-search input."""
+        if self.showing_search:
+            self.search_view.query.setFocus()
+        elif self.search.isEnabled():
+            self.search.setFocus()
+            self.search.selectAll()
+        else:
+            self.sidebar.setCurrentRow(3)
+            self.search_view.query.setFocus()
+
+    def apply_config(self, config: AppConfig) -> None:
+        """Apply saved worker limits and cache preferences before refreshing folder monitoring."""
+        self.config = config
+        self.pool.setMaxThreadCount(config.workers)
+        self.scan_pool.setMaxThreadCount(config.scan_workers)
+        self.cache = (
+            Path(config.cache_path).expanduser().resolve()
+            if config.cache_path
+            else self.default_cache
+        )
+        self.configure_monitor()
+
+    def configure_monitor(self) -> None:
+        """Load saved roots and configure bounded watches outside maintenance or shutdown."""
+        if self.closing or self.maintenance_mode:
+            return
+        job = Job(lambda cancel, progress: self.store.folders())
+
+        def ready(roots: list[str]) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            if not self.closing and not self.maintenance_mode:
+                self.monitor.configure(
+                    roots,
+                    self.config,
+                    [self.cache, Path(str(self.store.engine.url.database)).parent],
+                )
+
+        job.signals.result.connect(ready)
+        self.run_task(job)
+
+    def recover_jobs(self, rows: list[BackgroundJob]) -> None:
+        """Resume queued local work using currently enabled compatible providers."""
+        if self.closing or self.maintenance_mode:
+            return
+        if (
+            self.people_view.jobs
+            or self.search_view.jobs
+            or not self.search_view.loaded_config
+            or self.collections["Duplicates"].running
+        ):
+            QTimer.singleShot(100, lambda: self.recover_jobs(rows))
+            return
+        if not rows:
+            return
+        row = rows[0]
+        payload = json.loads(row.payload)
+        if row.kind == "scan":
+            self.import_folder(Path(row.key), row.id)
+        elif row.kind == "duplicates":
+            self.collections["Duplicates"].find_similar()
+        elif (
+            row.kind == "faces"
+            and self.people_view.config.enabled
+            and not self.people_view.dependencies_missing
+        ):
+            self.people_view.start_index(payload.get("regroup", False))
+        elif (
+            row.kind.startswith("semantic")
+            and self.search_view.config.enabled
+            and not self.search_view.missing
+        ):
+            if row.kind == "semantic_rebuild":
+                self.search_view.rebuild()
+            else:
+                self.search_view.request_index()
+        else:
+
+            def cancel_unavailable(
+                cancel: threading.Event, progress: Callable[[str], None], job_id: str = row.id
+            ) -> None:
+                """Retain a terminal explanation when recovered work lacks an enabled model."""
+                self.journal.update(
+                    job_id,
+                    state="cancelled",
+                    message="Enable a compatible local model before retrying",
+                )
+
+            job = Job(cancel_unavailable)
+            self.run_task(job)
+        QTimer.singleShot(100, lambda: self.recover_jobs(rows[1:]))
+
+    def set_maintenance(self, active: bool) -> None:
+        """Suspend monitoring while a verified catalog restore is being staged."""
+        self.maintenance_mode = active
+        if active:
+            self.monitor.stop()
+        else:
+            self.configure_monitor()
+
+    def busy(self) -> bool:
+        """Report whether worker references or thread pools still contain active local work."""
+        return bool(
+            self.jobs
+            or self.tasks
+            or self.people_view.jobs
+            or self.search_view.jobs
+            or any(view.jobs for view in self.extra_views.values())
+            or self.pool.activeThreadCount()
+            or self.viewer_pool.activeThreadCount()
+        )
+
+    def settings_dialog(self) -> None:
+        """Open advanced settings and apply accepted changes or a staged restore restart."""
+        dialog = SettingsDialog(self.store, self.cache, self.busy, self.set_maintenance, self)
+
+        def face_settings() -> None:
+            """Open face setup only after serialized face work has settled."""
+            if self.people_view.loaded_config and not self.people_view.jobs:
+                self.people_view.settings()
+            else:
+                QMessageBox.information(
+                    dialog,
+                    "Face recognition is busy",
+                    "Wait for face work to finish or cancel it in People before changing models.",
+                )
+
+        def semantic_settings() -> None:
+            """Open paired-encoder setup only after semantic work has settled."""
+            if self.search_view.loaded_config and not self.search_view.jobs:
+                self.search_view.settings()
+            else:
+                QMessageBox.information(
+                    dialog,
+                    "Search is busy",
+                    "Wait for search work to finish or cancel it before changing models.",
+                )
+
+        dialog.faceSettingsRequested.connect(face_settings)
+        dialog.semanticSettingsRequested.connect(semantic_settings)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        if dialog.restart:
+            app = QApplication.instance()
+            assert app is not None
+            app.setProperty("restartRequested", True)
+            self.close()
+        else:
+            self.set_maintenance(False)
+            if accepted:
+                old_cache = self.cache
+                self.apply_config(dialog.config)
+                for folder in dialog.added_folders:
+                    self.import_folder(Path(folder))
+                if old_cache != self.cache:
+                    self.rescan_folders()
+                self.trim_cache()
+                if dialog.retry_row:
+                    self.recover_jobs([dialog.retry_row])
+            self.library_changed()
+        dialog.deleteLater()
+
+    def library_changed(self) -> None:
+        """Refresh visible catalog views after authoritative organization changes."""
+        if self.closing:
+            return
+        self.refresh()
+        if self.extra_section:
+            self.extra_views[self.extra_section].reload()
+        self.search_view.model.refresh()
+
+    def trim_cache(self) -> None:
+        """Queue bounded managed-thumbnail eviction after checking for existing maintenance work."""
+        if self.closing or self.maintenance_mode or self.cache_trim_pending:
+            return
+        self.cache_trim_pending = True
+        cache, limit = self.cache, self.config.cache_mb * 1024**2
+        job = Job(lambda cancel, progress: ThumbnailCache(self.store, cache).trim(limit))
+        job.signals.finished.connect(lambda: setattr(self, "cache_trim_pending", False))
+        self.run_task(job)
+
+    def apply_theme(self, theme: str) -> None:
+        """Apply the selected system, light, or dark palette and retain the preference."""
+        self.settings.setValue("theme", theme)
+        dark = theme == "Dark" or (
+            theme == "System" and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        )
+        palette = QApplication.style().standardPalette()
+        if dark:
+            for role, color in [
+                (QPalette.ColorRole.Window, "#191c22"),
+                (QPalette.ColorRole.Base, "#20242d"),
+                (QPalette.ColorRole.Button, "#292f3b"),
+                (QPalette.ColorRole.Text, "#edf0f7"),
+                (QPalette.ColorRole.WindowText, "#edf0f7"),
+                (QPalette.ColorRole.ButtonText, "#edf0f7"),
+            ]:
+                palette.setColor(role, QColor(color))
+        palette.setColor(QPalette.ColorRole.Highlight, QColor("#6863d9"))
+        QApplication.setPalette(palette)
+        self.setStyleSheet(
+            "QLineEdit, QComboBox, QPushButton { padding: 8px; border-radius: 6px; }"
+            "QListView { border: 0; } QMainWindow { font-size: 13px; }"
+        )
+
+    def show_people(self) -> None:
+        """Show identity review while hiding incompatible photo and search views."""
+        self.extra_section = ""
+        for view in self.extra_views.values():
+            view.setVisible(False)
+        self.showing_search = False
+        self.search_view.setVisible(False)
+        self.showing_people = True
+        self.search.setEnabled(False)
+        self.sort.setEnabled(False)
+        self.people_view.setVisible(True)
+        self.grid.setVisible(False)
+        self.empty.setVisible(False)
+        self.person_back.setVisible(False)
+        self.people_view.reload()
+
+    def browse_person(self, person_id: int, name: str) -> None:
+        """Show photos assigned to the selected current supported identity."""
+        self.showing_people = False
+        self.search.setEnabled(True)
+        self.sort.setEnabled(True)
+        self.people_view.setVisible(False)
+        self.grid.setVisible(True)
+        self.person_back.setText(f"← People · {name}")
+        self.person_back.setVisible(True)
+        self.model.person_id = person_id
+        self.model.favorites = False
+        self.search.clear()
+        self.refresh()
+
+    def section(self, name: str) -> None:
+        """Activate the requested sidebar view while preserving its appropriate controls."""
+        if name == "Settings":
+            self.settings_dialog()
+            return
+        self.extra_section = name if name in self.extra_views else ""
+        for key, view in self.extra_views.items():
+            view.setVisible(key == name)
+        if self.extra_section:
+            self.showing_search = self.showing_people = False
+            for widget in (
+                self.grid,
+                self.empty,
+                self.people_view,
+                self.search_view,
+                self.person_back,
+            ):
+                widget.setVisible(False)
+            self.search.setEnabled(False)
+            self.sort.setEnabled(False)
+            self.count_label.setText(name)
+            self.extra_views[name].reload()
+            return
+        if name == "Search":
+            self.showing_search, self.showing_people = True, False
+            self.people_view.setVisible(False)
+            self.grid.setVisible(False)
+            self.empty.setVisible(False)
+            self.person_back.setVisible(False)
+            self.search_view.setVisible(True)
+            self.search.setEnabled(False)
+            self.sort.setEnabled(False)
+            self.count_label.setText("Search")
+            return
+        self.showing_search = False
+        self.search_view.setVisible(False)
+        if name == "People":
+            self.show_people()
+            return
+        self.showing_people = False
+        self.search.setEnabled(True)
+        self.sort.setEnabled(True)
+        self.people_view.setVisible(False)
+        self.grid.setVisible(True)
+        self.person_back.setVisible(False)
+        self.model.person_id = None
+        self.model.favorites = name == "Favorites"
+        if name == "Recently Added":
+            self.sort.setCurrentIndex(2)
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Refresh the current filtered catalog view asynchronously."""
+        if self.closing:
+            return
+        self.model.query = self.search.text()
+        self.model.sort_key = ["capture", "filename", "imported", "size", "rating"][
+            self.sort.currentIndex()
+        ]
+        self.model.refresh()
+
+    def choose_folder(self) -> None:
+        """Prompt for a local photo directory and queue a non-destructive import."""
+        folder = QFileDialog.getExistingDirectory(self, "Add photo folder")
+        if folder:
+            self.import_folder(Path(folder))
+
+    def run_task(self, job: Job) -> None:
+        """Retain a general worker until its completion signal releases UI references."""
+        self.tasks.add(job)
+        job.signals.error.connect(self.show_error)
+        job.signals.finished.connect(lambda: self.tasks.discard(job))
+        self.pool.start(job)
+
+    def update_count(self, total: int) -> None:
+        """Display the current section count and appropriate empty-library guidance."""
+        if total and self.status.text().startswith("Add a folder to start"):
+            self.status.setText("Library ready. Original files stay where they are.")
+        if self.extra_section:
+            self.empty.setVisible(False)
+            return
+        self.count_label.setText(
+            "Search"
+            if self.showing_search
+            else "People"
+            if self.showing_people
+            else f"{total:,} photos"
+        )
+        self.empty.setVisible(total == 0 and not self.showing_people and not self.showing_search)
+        self.empty.setText(
+            "No photos match your search"
+            if self.model.query or self.model.favorites or self.model.person_id is not None
+            else "Add a folder to start your library"
+        )
+
+    def rescan_folders(self) -> None:
+        """Load saved roots asynchronously and queue incremental reconciliation scans."""
+        job = Job(lambda cancel, progress: self.store.folders())
+
+        def ready(folders: list[str]) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            if not folders:
+                self.status.setText("No library folders yet. Use Add folder to import photos.")
+            for folder in folders:
+                self.import_folder(Path(folder))
+
+        job.signals.result.connect(ready)
+        self.run_task(job)
+
+    def scan_progress(self, detail: ScanProgress) -> None:
+        """Display discovered, checked, indexed, and failed file counters."""
+        self.progress.setVisible(True)
+        if detail.phase == "Discovering":
+            self.progress.setRange(0, 0)
+            self.status.setText(f"Discovering photos… {detail.total:,} found")
+        else:
+            self.progress.setRange(0, max(detail.total, 1))
+            self.progress.setValue(detail.completed)
+            self.status.setText(
+                f"{detail.completed:,}/{detail.total:,} checked · "
+                f"{detail.indexed:,} indexed · {detail.errors} errors · {detail.current}"
+            )
+
+    def import_folder(self, folder: Path, job_id: str | None = None) -> None:
+        """Persist and deduplicate a root scan before beginning background discovery."""
+        if self.closing or self.maintenance_mode:
+            return
+        key = str(folder.expanduser().absolute())
+        if key in self.active_folders:
+            self.pending_folders.add(key)
+            return
+        self.active_folders.add(key)
+        self.cancelled_folders.discard(key)
+
+        def enqueue(cancel: threading.Event, progress: Callable[[str], None]) -> str:
+            """Persist a local scan request before starting expensive filesystem work."""
+            ensure_cache(self.cache, adopt_legacy=not self.config.cache_path)
+            return job_id or self.journal.enqueue("scan", key, {})
+
+        task = Job(enqueue)
+        task.signals.result.connect(lambda jid: self.start_scan(Path(key), jid))
+        task.signals.error.connect(lambda _: self.active_folders.discard(key))
+        self.run_task(task)
+
+    def start_scan(self, folder: Path, job_id: str) -> None:
+        """Run one durable scan and refresh dependent indexes after successful completion."""
+        key, cache = str(folder), self.cache
+        if self.closing or self.maintenance_mode or key in self.cancelled_folders:
+            if key in self.cancelled_folders:
+                self.run_task(
+                    Job(
+                        lambda cancel, progress: self.journal.update(
+                            job_id, state="cancelled", message="Cancelled by user"
+                        )
+                    )
+                )
+            self.active_folders.discard(key)
+            return
+        successful = False
+
+        def execute(
+            cancel: threading.Event, progress: Callable[[str], None]
+        ) -> tuple[int, int] | None:
+            """Perform the requested cancellable operation in a background worker."""
+
+            def operation(report: Callable[[str], None]) -> tuple[int, int]:
+                """Perform the local operation while reporting progress and honoring cancellation."""
+
+                def detail(value: ScanProgress) -> None:
+                    """Publish scan counters and update the durable progress message."""
+                    job.signals.detail.emit(value)
+                    report(
+                        f"{value.phase}: {value.completed}/{value.total} checked, {value.errors} errors"
+                    )
+
+                return scan(self.store, folder, cache, cancel, report=detail)
+
+            return self.journal.run(job_id, cancel, operation, progress)
+
+        job = Job(execute)
+        job.signals.detail.connect(self.scan_progress)
+        job.signals.error.connect(self.show_error)
+
+        def ready(result: tuple[int, int] | None) -> None:
+            """Apply a completed worker result only to the current view generation."""
+            nonlocal successful
+            successful = result is not None and not job.cancel.is_set()
+            if result is not None:
+                self.status.setText(
+                    f"Scan {'complete' if successful else 'cancelled'}: {result[0]:,} indexed, {result[1]} errors"
+                )
+
+        job.signals.result.connect(ready)
+
+        def finished() -> None:
+            """Release completed worker state and update the available controls."""
+            self.jobs.discard(job)
+            self.active_folders.discard(key)
+            self.cancel_button.setEnabled(bool(self.jobs))
+            if not self.closing and not self.maintenance_mode:
+                if key in self.pending_folders:
+                    self.pending_folders.discard(key)
+                    self.import_folder(folder)
+                if not self.jobs:
+                    self.progress.setVisible(False)
+                    if successful:
+                        if self.people_view.config.enabled:
+                            self.people_view.start_index()
+                        self.search_view.request_index()
+                    self.trim_cache()
+                    self.configure_monitor()
+                self.library_changed()
+
+        job.signals.finished.connect(finished)
+        self.jobs.add(job)
+        self.cancel_button.setEnabled(True)
+        self.status.setText(f"Queued {folder}…")
+        self.scan_pool.start(job)
+
+    def cancel_jobs(self, resume: bool = False) -> None:
+        """Cancel active scans while preserving explicit cancellation semantics."""
+        self.pending_folders.clear()
+        for job in self.jobs:
+            if not job.cancel.is_set():
+                job.cancel.resume_on_restart = resume
+            job.cancel.set()
+        if not resume:
+            self.cancelled_folders.update(self.active_folders)
+            # Jobs cancelled before QRunnable.run still need a durable terminal state.
+            self.run_task(Job(lambda cancel, progress: self.cancel_queued_scans()))
+        self.status.setText("Cancelling after the current file…")
+
+    def cancel_queued_scans(self) -> None:
+        """Retain explicit cancellation for matching queued scan journal entries."""
+        self.journal.cancel_queued("scan", list(self.cancelled_folders))
+
+    def show_error(self, message: str) -> None:
+        """Display an operation failure unless the application is already closing."""
+        if self.closing:
+            return
+        QMessageBox.warning(self, "img could not complete the operation", message)
+
+    def open_photo(self, index: QtCore.QModelIndex) -> None:
+        """Open the selected row with navigation across the full filtered catalog."""
+        if index.isValid():
+            browse = self.model.browse()
+            viewer = PhotoViewer([], index.row(), self.store, self.viewer_pool, self, browse=browse)
+            viewer.exec()
+            viewer.deleteLater()
+            self.refresh()
+
+    def context_menu(self, point: QtCore.QPoint) -> None:
+        """Expose non-destructive actions for the current selection snapshot."""
+        index = self.grid.indexAt(point)
+        if not index.isValid():
+            return
+        rows = [item.row() for item in self.grid.selectedIndexes()]
+        if index.row() not in rows:
+            rows = [index.row()]
+        snapshot = self.model.selection(rows)
+        menu = QMenu(self)
+
+        def mutate(operation: Callable[[list[int]], object]) -> None:
+            """Resolve the selection snapshot and execute its catalog-only batch edit."""
+            job = Job(lambda cancel, progress: operation(self.model.resolve_selection(snapshot)))
+            job.signals.result.connect(lambda _: self.library_changed())
+            self.run_task(job)
+
+        library = LibraryService(self.store)
+        menu.addAction("Toggle favorite", lambda: mutate(library.favorite))
+        rating = menu.addMenu("Rating")
+
+        def set_rating(score: int) -> Callable[[], None]:
+            """Persist the selected catalog rating without rewriting EXIF."""
+            return lambda: mutate(lambda ids: library.rating(ids, score))
+
+        for value in range(6):
+            rating.addAction(
+                f"{value} stars" if value else "Unrated",
+                set_rating(value),
+            )
+
+        def album() -> None:
+            """Prompt for a virtual album and assign the selected catalog photos."""
+            name, accepted = QInputDialog.getText(
+                self, "Add to album", "Existing or new album name:"
+            )
+            if accepted and name.strip():
+                mutate(lambda ids: library.assign_album(ids, library.create_album(name)))
+
+        menu.addAction("Add to album…", album)
+
+        def trash() -> None:
+            """Move selected records into recoverable catalog Trash without deleting files."""
+            if (
+                QMessageBox.question(
+                    self,
+                    "Catalog Trash",
+                    f"Move {len(rows)} selected photos to catalog Trash? Original files remain untouched.",
+                )
+                == QMessageBox.StandardButton.Yes
+            ):
+                mutate(library.trash)
+
+        menu.addAction("Move to catalog Trash…", trash)
+        menu.exec(self.grid.viewport().mapToGlobal(point))
+
+    def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
+        """Accept local folder URLs offered through drag-and-drop."""
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QtGui.QDropEvent) -> None:
+        """Queue the local photo folders dropped into the application."""
+        for url in event.mimeData().urls():
+            if url.isLocalFile() and Path(url.toLocalFile()).is_dir():
+                self.import_folder(Path(url.toLocalFile()))
+        event.acceptProposedAction()
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        """Defer closing until referenced background jobs have finished safely."""
+        self.closing = True
+        self.monitor.stop()
+        self.cache_timer.stop()
+        for view in self.extra_views.values():
+            view.shutdown()
+        self.cancel_jobs(resume=True)
+        self.people_view.cancel(resume=True)
+        self.search_view.shutdown()
+        # Keep the event loop alive until workers finish, so queued signals remain safe.
+        if (
+            self.jobs
+            or self.monitor.jobs
+            or any(view.jobs for view in self.extra_views.values())
+            or any(view.index_pool.activeThreadCount() for view in self.collections.values())
+            or self.tasks
+            or self.pool.activeThreadCount()
+            or self.viewer_pool.activeThreadCount()
+            or self.people_view.jobs
+            or self.people_view.pool.activeThreadCount()
+            or self.search_view.jobs
+            or self.search_view.pool.activeThreadCount()
+        ):
+            self.status.setText("Finishing background work before closing…")
+            event.ignore()
+            QTimer.singleShot(100, self.close)
+            return
+        event.accept()

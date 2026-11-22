@@ -1,0 +1,135 @@
+# img contributor instructions
+
+img is a local, non-destructive Linux Qt desktop application. Read PLAN.md before extending it.
+
+## Architecture
+- `src/focal/core`: filesystem scanning, metadata, XDG paths and Qt job adapters.
+- `src/focal/database`: SQLAlchemy entities, paginated queries and embedded Alembic migrations.
+- `src/focal/ai`: optional local face/OpenCLIP providers, fingerprinted inference, vector indexes and identity corrections.
+- `src/focal/services`: authoritative tags, library organization, duplicate grouping, map queries and backup/restore.
+- `src/focal/core/search.py`: structured metadata filters, independent of semantic scores.
+- `src/focal/ui`: Qt widgets and models. Inject services; keep inference out of widgets.
+- Originals are read-only. Catalog favorites do not modify EXIF.
+- Heavy decoding, hashing, thumbnail reads and queries run in QThreadPool workers.
+- SQLite uses WAL, short transactions, one session per operation; never share sessions across threads.
+- Persist thumbnails outside SQLite. Bound decoded thumbnail cache and metadata pages (eight pages of 200 rows).
+- Viewer navigation queries the filtered catalog independently of cached grid pages.
+- Scanner progress includes unchanged/error files; discovery uses a temporary SQLite table.
+
+## Commands
+```
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/img
+QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
+.venv/bin/ruff check src tests packaging
+.venv/bin/ruff format --check src tests packaging
+.venv/bin/mypy src/focal tests packaging
+.venv/bin/python packaging/check_conventions.py
+```
+
+Use Python 3.12+, annotate every function signature, and keep modules cohesive. Add migrations when schema changes.
+Test meaningful changes with synthetic data; tests must not require models or downloads.
+Never claim a check passed unless executed. Do not add empty callbacks or pretend AI works.
+Disabled features must be labeled and PLAN.md kept accurate. No telemetry, uploads, network
+listeners, model downloads or photo deletion without explicit user initiation. Future face
+providers must document weight licenses and preserve user corrections across reprocessing.
+
+## Face recognition invariants
+
+Never use model-name initializers that download weights. Load explicit local ONNX files, disable
+ONNX Runtime telemetry and record model licenses. Face inference/edit operations share one serialized
+worker. Store embeddings/crops outside SQLite under private data storage. Do not compare incompatible
+model fingerprints or transfer identities blindly across changed photo checksums. Preserve locked
+assignments, ignores and negative matches during regrouping; new auto assignments remain suggestions.
+Tests must use injected providers or locally generated ONNX constants, never downloaded real weights.
+See docs/FACES.md for workflow and limitations.
+
+## Preset downloads
+
+Users may explicitly download a preset after acknowledging its weight license in Face settings.
+Only `ai/model_catalog.py` performs these downloads; do not add startup/inference network requests.
+Keep release sizes/digests pinned, use HTTPS, validate archives and stage installations before activation.
+Tests must inject synthetic archive responses and never fetch pretrained weights. Preserve the custom
+ONNX option and offline use. Model switching must continue to preserve archived identity corrections.
+
+Minimum faces per person defaults to 3. Derive small-group suppression from current, non-manually-ignored
+face support; do not permanently ignore them or exclude them from future clustering candidates. Preserve
+named/confirmed user identities and manual ignores. Use the shared supported-people query consistently
+for People, photo filters and face overlays, and retain an explicit review path for hidden groups.
+
+## Semantic search invariants
+
+Use paired image/text encoders from the same architecture/checkpoint fingerprint; normalize both.
+Native local OpenCLIP safetensors only; disable implicit image/text weight downloads and keep BPE local.
+Only the explicit model-catalog downloader may access checkpoint hosts after user acknowledgement.
+Embeddings and index generations live outside SQLite; preserve source/model versions, verify snapshot
+checksums and publish a completed generation atomically. Rebuild from authoritative current embeddings.
+Use SQL metadata filters independently of relevance; scores are estimates, not probabilities or facts.
+Unreviewed suggestions are not accepted tags. Preserve manual tags and accepted/rejected decisions when
+changing models, vocabulary or thresholds. Tests use fake providers, synthetic archives and generated
+small OpenCLIP weights, never real pretrained downloads. Keep FAISS optional with a correct fallback.
+
+## Library and restore invariants
+
+Catalog Trash never deletes originals or clears ratings, tags, memberships or biometric corrections.
+Normal browsing, People, semantic search and map queries exclude trashed/missing photos; Trash includes
+missing records for review. Preserve IDs only for unambiguous checksum-matched moves within one root.
+Similarity generations publish atomically; cancelled work retains prior groups and reusable hashes.
+Maps use bundled Natural Earth geometry; never add implicit tile/geocoding requests. Watch discovery
+is bounded and backed by periodic reconciliation. Disk-cache eviction requires a managed marker and
+never removes catalog originals, face crops, embeddings or weights.
+
+Persist only local jobs; never automatically resume model downloads. Keep explicit cancellations
+terminal and graceful-shutdown interruptions resumable. Apply restored databases only before Store
+opens, under the catalog process lock. Verify archive entries/assets and SQLite before staging restore;
+keep a safety snapshot and old assets. Backups omit originals and rebuildable caches and use private
+permissions. Tests must cover restore/migration and preservation using generated data only.
+
+## Release invariants
+
+`packaging/release.py` builds local artifacts; publishing is separate and never automatic. AppImage
+builds require explicit local appimagetool/runtime paths; never fetch a runtime implicitly or bundle
+model weights. Base bundles omit optional AI libraries and must say so; do not claim AI bundle, Flatpak,
+CI, FUSE or cross-distribution success without running those checks. Preserve Python/third-party notices.
+Frozen AppImage restarts and desktop installation use the persistent APPIMAGE path, not its temporary
+mount. `--smoke-test` must isolate XDG paths and leave the user's library untouched. Keep keyboard
+navigation and accessible location selection usable. Benchmark synthetic catalog data separately from
+real image decoding/inference; document native-memory and host-compatibility limits.
+
+## Documentation, typing, and test structure
+
+These requirements apply to every maintained Python file in `src/`, `tests/`, and `packaging/`,
+including private functions, nested callbacks, test fixtures, test doubles, and build scripts.
+
+- Every module, package, class, function, method, constructor, and named callback must have a
+  meaningful docstring. Describe its purpose and observable behavior; document non-obvious return
+  values, units, side effects, errors, privacy boundaries, and invariants where relevant. Do not use
+  placeholder prose or merely repeat the definition name. Lambdas should remain short and obvious;
+  use a documented named callback for substantial behavior.
+- Annotate every parameter (including variadic arguments) and return value. `self` and `cls` need
+  no redundant annotation. Use concrete Qt event/payload types, service models, typed fixture tuples,
+  protocols, generics and callable signatures. Use `-> None` for procedures and `NoReturn` for
+  callbacks that always raise. Keep optional values explicit and narrow them before use.
+- Reserve `Any` for genuinely dynamic external interfaces or heterogeneous metadata, not as a
+  shortcut around a known contract. Do not suppress type errors or weaken checks to make validation
+  pass. Negative tests may use an explained `cast` to preserve deliberately invalid runtime inputs.
+- Every test follows Arrange–Act–Assert with explicit `# Arrange`, `# Act`, and `# Assert` sections.
+  Arrange fixtures and prerequisites, execute the behavior in Act, then verify results and invariants
+  in Assert. Capture state-changing call results before asserting; do not hide actions inside assertions.
+- Workflow/integration tests may repeat clearly separated AAA cycles when later steps depend on
+  earlier state. Exception tests may use `# Act / Assert` with `pytest.raises`. Put worker/widget
+  teardown under `# Cleanup`. Do not relabel setup or empty comments as an action. Prefer splitting
+  independent scenarios or parameterizing them rather than accumulating unrelated behavior.
+- Run Ruff documentation/annotation checks, mypy across all three directories, and
+  `packaging/check_conventions.py` (which includes private/nested definitions and AAA coverage),
+  followed by the relevant tests. Keep these checks enabled in CI.
+
+## Application identity
+
+The user-facing name and primary command are `img`; the distribution is `img-photos` and desktop ID
+is `io.github.img_photos.img`. Keep the internal `focal` Python package, XDG `focal` directories,
+QSettings keys, existing cache sentinel, model fingerprints and catalog schema identities compatible.
+Do not reset or relocate a user's catalog, presets or corrections as part of branding changes.
+The `focal` console command remains a backwards-compatible alias. New UI, launchers, artifacts and
+documentation must use `img`; original copyright notices and persisted format identifiers stay intact.

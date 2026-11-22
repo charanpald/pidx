@@ -1,0 +1,253 @@
+"""Incremental semantic indexing, auto-tagging and SQL-filtered vector search."""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import uuid
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+from PIL import Image, ImageOps
+from sqlalchemy import func, select
+
+from focal.ai.clustering import cosine, normalize, read_embedding
+from focal.ai.embeddings import EmbeddingProvider, SemanticConfig
+from focal.ai.model_catalog import file_digest
+from focal.ai.vector_index import SearchHit, VectorIndex, VectorRecord, check_cancel
+from focal.core.search import SearchFilters
+from focal.database.store import ImageEmbedding, Photo, Store
+from focal.services.tags import TagService
+
+log = logging.getLogger(__name__)
+
+
+class SemanticService:
+    """Maintain local image vectors, protected tag decisions, and semantic retrieval."""
+
+    def __init__(self, store: Store, assets: Path | None = None, use_faiss: bool = True) -> None:
+        """Bind versioned local embeddings and optional vector acceleration to the catalog."""
+        self.store = store
+        self.assets = assets or Path(str(store.engine.url.database)).parent / "semantic"
+        self.use_faiss = use_faiss
+        self.indices: dict[str, VectorIndex] = {}
+
+    def records(self, model_id: str) -> Iterator[VectorRecord]:
+        """Stream current checksum-valid embedding references for one model fingerprint."""
+        with self.store.session() as session:
+            statement = (
+                select(ImageEmbedding)
+                .join(Photo)
+                .where(
+                    ImageEmbedding.model_id == model_id,
+                    Photo.missing.is_(False),
+                    Photo.trashed.is_(False),
+                    ImageEmbedding.source_checksum == Photo.checksum,
+                )
+                .order_by(ImageEmbedding.photo_id)
+            )
+            for row in session.scalars(statement).yield_per(256):
+                yield VectorRecord(
+                    row.photo_id, row.source_checksum, row.path, row.digest, row.dimensions
+                )
+
+    def vector_index(self, model_id: str) -> VectorIndex:
+        """Reuse the persistent index for exactly one compatible model fingerprint."""
+        if model_id not in self.indices:
+            self.indices.clear()  # At most one full FAISS model space is resident.
+            self.indices[model_id] = VectorIndex(self.assets / "indexes", model_id, self.use_faiss)
+        return self.indices[model_id]
+
+    def rebuild(self, model_id: str, cancel: threading.Event) -> None:
+        """Rebuild the persistent vector snapshot from authoritative saved embeddings."""
+        self.vector_index(model_id).ensure(lambda: self.records(model_id), cancel, rebuild=True)
+
+    def index(
+        self,
+        provider: EmbeddingProvider,
+        config: SemanticConfig,
+        cancel: threading.Event,
+        progress: Callable[[str], None] = lambda _: None,
+    ) -> tuple[int, int]:
+        """Index current photos with a paired local provider and versioned external embeddings.
+
+        Return ``(processed, errors)`` and reuse compatible cached vectors. Protect manual tags
+        and accepted/rejected decisions while refreshing unreviewed suggestions. Cancellation
+        retains completed per-photo work and does not publish a partial vector generation.
+        """
+        self.assets.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.assets.chmod(0o700)
+        config.validate()
+        vocabulary = list(config.vocabulary)
+        text_vectors = (
+            provider.encode_text([f"a photo of {tag}" for tag in vocabulary])
+            if config.auto_tags
+            else []
+        )
+        if config.auto_tags and len(text_vectors) != len(vocabulary):
+            raise ValueError("Text provider returned the wrong number of tag embeddings")
+        text_vectors = [normalize(vector) for vector in text_vectors]
+        signature = config.tag_signature()
+        done = errors = last_id = checked = 0
+        with self.store.session() as session:
+            upper = session.scalar(select(func.max(Photo.id))) or 0
+        while not cancel.is_set():
+            with self.store.session() as session:
+                photos = list(
+                    session.scalars(
+                        select(Photo)
+                        .where(
+                            Photo.id > last_id,
+                            Photo.id <= upper,
+                            Photo.missing.is_(False),
+                            Photo.trashed.is_(False),
+                        )
+                        .order_by(Photo.id)
+                        .limit(50)
+                    )
+                )
+            if not photos:
+                break
+            for photo in photos:
+                if cancel.is_set():
+                    return done, errors
+                last_id = photo.id
+                new_path: Path | None = None
+                obsolete: Path | None = None
+                committed = False
+                try:
+                    with self.store.session() as session:
+                        old = session.get(ImageEmbedding, (photo.id, provider.model_id))
+                        cached = bool(old and old.source_checksum == photo.checksum)
+                        if cached and old is not None:
+                            try:
+                                cached = file_digest(Path(old.path), cancel) == old.digest
+                                vector = read_embedding(old.path) if cached else ()
+                                cached = cached and len(vector) == old.dimensions
+                            except (OSError, ValueError, TypeError):
+                                cached = False
+                    if cached and old is not None and old.tag_signature == signature:
+                        checked += 1
+                        if checked % 50 == 0:
+                            progress(
+                                f"Semantic: {checked} checked · {done} indexed · {errors} errors"
+                            )
+                        continue
+                    before = Path(photo.path).stat()
+                    if before.st_size != photo.size or before.st_mtime_ns != photo.mtime_ns:
+                        raise OSError("Photo changed; rescan folders before semantic indexing")
+                    if not cached:
+                        with Image.open(photo.path) as source:
+                            source.draft("RGB", (2400, 2400))
+                            image = ImageOps.exif_transpose(source).convert("RGB")
+                            image.thumbnail((2400, 2400))
+                            vector = normalize(provider.encode_image(image))
+                        new_path = self.assets / (uuid.uuid4().hex + ".json")
+                        new_path.write_text(json.dumps(vector))
+                        new_path.chmod(0o600)
+                    check_cancel(cancel)
+                    after = Path(photo.path).stat()
+                    if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+                        raise OSError("Photo changed during semantic inference")
+                    suggestions = []
+                    if config.auto_tags:
+                        if any(len(item) != len(vector) for item in text_vectors):
+                            raise ValueError("Image and text embedding dimensions differ")
+                        suggestions = sorted(
+                            (
+                                (name, cosine(vector, item))
+                                for name, item in zip(vocabulary, text_vectors)
+                            ),
+                            key=lambda pair: (-pair[1], pair[0]),
+                        )
+                        suggestions = [
+                            (name, score)
+                            for name, score in suggestions[: config.max_tags]
+                            if score >= config.tag_threshold
+                        ]
+                    with self.store.session.begin() as session:
+                        current = session.get(Photo, photo.id)
+                        if (
+                            current is None
+                            or current.checksum != photo.checksum
+                            or current.missing
+                            or current.trashed
+                        ):
+                            raise OSError("Catalog changed during indexing")
+                        row = session.get(ImageEmbedding, (photo.id, provider.model_id))
+                        if new_path is not None:
+                            if row is not None:
+                                obsolete = Path(row.path)
+                            session.merge(
+                                ImageEmbedding(
+                                    photo_id=photo.id,
+                                    model_id=provider.model_id,
+                                    source_checksum=photo.checksum,
+                                    path=str(new_path),
+                                    digest=file_digest(new_path, cancel),
+                                    dimensions=len(vector),
+                                    tag_signature=signature,
+                                )
+                            )
+                        elif row is not None:
+                            row.tag_signature = signature
+                        TagService.suggest(
+                            session, photo.id, photo.checksum, provider.model_id, suggestions
+                        )
+                    committed = True
+                    checked += 1
+                    done += 1
+                    progress(
+                        f"Semantic: {checked} checked · {done} indexed · {errors} errors · {photo.filename}"
+                    )
+                except Exception as error:
+                    from concurrent.futures import CancelledError
+
+                    if isinstance(error, CancelledError):
+                        return done, errors
+                    errors += 1
+                    log.exception("Semantic indexing failed for %s", photo.path)
+                    progress(f"Semantic error: {photo.filename} (see application log)")
+                finally:
+                    remove = obsolete if committed else new_path
+                    if remove is not None and remove.parent == self.assets:
+                        try:
+                            remove.unlink(missing_ok=True)
+                        except OSError:
+                            log.warning("Could not remove obsolete semantic asset %s", remove)
+        if not cancel.is_set():
+            progress("Building persistent vector index…")
+            self.vector_index(provider.model_id).ensure(
+                lambda: self.records(provider.model_id), cancel
+            )
+        return done, errors
+
+    def search(
+        self,
+        provider: EmbeddingProvider,
+        query: str,
+        filters: SearchFilters,
+        cancel: threading.Event,
+        limit: int = 200,
+    ) -> list[SearchHit]:
+        """Retrieve local relevance estimates constrained by independent metadata filters."""
+        filters.validate()
+        query = query.strip()
+        if not query:
+            return [
+                SearchHit(photo.id, 0.0) for photo in self.store.page(limit=limit, filters=filters)
+            ]
+        check_cancel(cancel)
+        vectors = provider.encode_text([query])
+        if len(vectors) != 1:
+            raise ValueError("Text encoder returned the wrong number of query embeddings")
+        index = self.vector_index(provider.model_id)
+        index.ensure(lambda: self.records(provider.model_id), cancel)
+        # SQL selects eligible IDs independently of semantic similarity. No approximate NLP parsing.
+        statement = self.store.filter_statement(
+            select(Photo.id).where(Photo.missing.is_(False), Photo.trashed.is_(False)), filters
+        )
+        with self.store.session() as session:
+            allowed = set(session.scalars(statement))
+        return index.search(normalize(vectors[0]), limit, cancel, allowed)
