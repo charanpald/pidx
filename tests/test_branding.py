@@ -75,10 +75,10 @@ def test_img_reopens_legacy_catalog_cache_and_preferences(
     assert reopened.count(filters=SearchFilters(tags=("Keep",), minimum_rating=4)) == 1
     assert (cache / CACHE_MARKER).read_text() == "Focal thumbnail cache v1\n"
     assert settings_keys == [("focal", "focal")]
-    assert window.theme.currentText() == "Dark"
+    assert preferences.value("theme") == "Dark"
     assert window.grid.iconSize().width() == 208
     assert window.windowTitle().startswith("img ·")
-    assert any(label.text() == "◉  img" for label in window.findChildren(QLabel))
+    assert any(label.text() == "img" for label in window.findChildren(QLabel))
     assert (photos / "image-0.jpg").read_bytes() == original
 
     # Cleanup

@@ -2,7 +2,7 @@
 
 A local, non-destructive photo library for Linux, written in Python and Qt 6.
 img imports and rescans folders, indexes metadata, caches thumbnails, browses a virtual grid,
-and displays full-resolution photos. Favorites, filename search, themes, local face recognition,
+and displays full-resolution photos. Favorites, automatic desktop theming, local face recognition,
 People review, semantic search, suggested/manual tags, albums, timeline, offline Places, duplicate
 review, ratings, catalog Trash, monitoring and verified backups are implemented. See [PLAN.md](PLAN.md)
 for implementation status and [the library guide](docs/LIBRARY.md) for the Phase 4 workflow.
@@ -36,7 +36,7 @@ and theme controls are in the toolbar. Folders are monitored by default, with pe
 Run `.venv/bin/img --install-desktop` to add a per-user application-menu launcher with the bundled
 icon and an absolute executable path. `--version` prints the version; `--smoke-test` checks startup in
 temporary storage. **File**, **View** and **Help** menus expose keyboard shortcuts and About information.
-Use Ctrl+O to add folders, Ctrl+F to focus search, Ctrl+, for settings and F1 for keyboard help. The
+Use Ctrl+O to add folders, Ctrl+F to open Search, Ctrl+, for settings and F1 for keyboard help. The
 map supports keyboard zoom and a named location-group picker.
 
 Wheel/source and Linux AppDir/AppImage build scripts, tested base dependency constraints, an offline

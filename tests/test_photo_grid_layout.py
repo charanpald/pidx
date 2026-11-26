@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
+from PySide6.QtCore import Qt
 from pytestqt.qtbot import QtBot
 
 from focal.core.scanner import scan
@@ -18,7 +19,7 @@ from focal.ui.main_window import MainWindow
 def test_startup_thumbnails_show_complete_images(
     qtbot: QtBot, tmp_path: Path, thumbnail_size: int
 ) -> None:
-    """Async thumbnail arrival must not leave Qt's uniform item height at text-only size."""
+    """Verify caption-free tiles show whole thumbnails and expose accessible names."""
 
     # Arrange
     photos = tmp_path / "photos"
@@ -39,11 +40,12 @@ def test_startup_thumbnails_show_complete_images(
     window.show()
     qtbot.waitUntil(lambda: window.model.total == 3 and len(window.model.icons) == 3)
     qtbot.waitUntil(lambda: not window.model.jobs)
-    # All image orientations must have space for the full icon and its caption.
     # Assert
     for row in range(3):
-        rectangle = window.grid.visualRect(window.model.index(row))
-        assert rectangle.height() >= thumbnail_size + window.grid.fontMetrics().height()
+        index = window.model.index(row)
+        assert window.grid.visualRect(index).height() >= thumbnail_size
+        assert index.data(Qt.ItemDataRole.DisplayRole) is None
+        assert index.data(Qt.ItemDataRole.AccessibleTextRole).endswith(".png")
 
     # Arrange
     picture = window.grid.viewport().grab()
@@ -70,9 +72,7 @@ def test_startup_thumbnails_show_complete_images(
     window.grid.resize_thumbnails(resized)
     qtbot.waitUntil(
         lambda: all(
-            window.grid.visualRect(window.model.index(row)).height()
-            >= resized + window.grid.fontMetrics().height()
-            for row in range(3)
+            window.grid.visualRect(window.model.index(row)).height() >= resized for row in range(3)
         )
     )
     qtbot.waitUntil(lambda: not window.people_view.jobs and not window.search_view.jobs)

@@ -38,11 +38,15 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     assert window.model.rowCount() == 4
 
     # Act
-    window.search.setText("image-1")
-    qtbot.waitUntil(lambda: window.model.rowCount() == 1)
+    window.sidebar.setCurrentRow(7)
+    recent_order = window.model.sort_key
+    window.sidebar.setCurrentRow(0)
+    library_order = window.model.sort_key
+    qtbot.waitUntil(lambda: window.model.rowCount() == 4)
 
     # Assert
-    assert window.model.rowCount() == 1
+    assert recent_order == "imported"
+    assert library_order == "capture"
 
     # Act
     viewer = PhotoViewer(window.model.photos[:], 0, store, window.pool, window)

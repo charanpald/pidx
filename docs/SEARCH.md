@@ -69,7 +69,6 @@ Open **Structured filters** beneath the concept field. Filters are applied separ
 For “Alice at the beach in 2024”, put `beach` in the concept field, `Alice` in Person and
 `2024-01-01` / `2024-12-31` in the date fields. Names and date phrases in free text are not silently
 converted to SQL constraints. Leave the concept empty to use metadata filters without loading a model.
-The main window's original filename search remains a separate literal filename search.
 
 Results are ranked by normalized image/text cosine similarity, up to the selected limit (1–1000,
 default 200). Hover a result for its relevance estimate. Scores are not probabilities and do not prove

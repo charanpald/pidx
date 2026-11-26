@@ -31,6 +31,7 @@ from focal.core.jobs import Job
 from focal.database.store import Photo, Store
 from focal.services.library import LibraryService
 from focal.services.tags import TagService
+from focal.ui.icons import ui_icon
 from focal.ui.tag_review import TagReview
 
 
@@ -87,17 +88,17 @@ class PhotoViewer(QDialog):
         self.canvas.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.canvas.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         actions = [
-            ("← Previous", lambda: self.navigate(-1)),
-            ("Next →", lambda: self.navigate(1)),
-            ("Fit", self.fit),
-            ("1:1", self.actual_size),
-            ("Rotate view", self.rotate),
+            ("Previous", "back", lambda: self.navigate(-1)),
+            ("Next", "next", lambda: self.navigate(1)),
+            ("Fit", "fit", self.fit),
+            ("1:1", "actual", self.actual_size),
+            ("Rotate view", "rotate", self.rotate),
         ]
-        for title, callback in actions:
-            button = QPushButton(title)
+        for title, glyph, callback in actions:
+            button = QPushButton(ui_icon(glyph, self.palette()), title)
             button.clicked.connect(callback)
             toolbar.addWidget(button)
-        self.favorite_button = QPushButton("☆ Favorite")
+        self.favorite_button = QPushButton(ui_icon("star", self.palette()), "Favorite")
         self.favorite_button.setEnabled(False)
         self.favorite_button.clicked.connect(self.favorite)
         toolbar.addWidget(self.favorite_button)
@@ -128,6 +129,11 @@ class PhotoViewer(QDialog):
         QShortcut(QKeySequence("Right"), self, lambda: self.navigate(1))
         QShortcut(QKeySequence("Left"), self, lambda: self.navigate(-1))
         self.load()
+
+    def show_favorite(self, favorite: bool) -> None:
+        """Show the current catalog favorite state with a filled star and accessible label."""
+        self.favorite_button.setIcon(ui_icon("star", self.palette(), filled=favorite))
+        self.favorite_button.setAccessibleName("Remove favorite" if favorite else "Add favorite")
 
     def load(self) -> None:
         """Decode the current filtered photo asynchronously and ignore obsolete results."""
@@ -214,7 +220,7 @@ class PhotoViewer(QDialog):
                             for face in faces
                         )
                     )
-                self.favorite_button.setText("★ Favorite" if photo.favorite else "☆ Favorite")
+                self.show_favorite(photo.favorite)
                 self.favorite_button.setEnabled(True)
                 with QSignalBlocker(self.rating):
                     self.rating.setValue(photo.rating)
@@ -298,7 +304,7 @@ class PhotoViewer(QDialog):
             """Apply a completed worker result only to the current view generation."""
             photo.favorite = value
             if self.current is photo:
-                self.favorite_button.setText("★ Favorite" if value else "☆ Favorite")
+                self.show_favorite(value)
 
         def finished() -> None:
             """Release completed worker state and update the available controls."""

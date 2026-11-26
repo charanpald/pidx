@@ -16,9 +16,9 @@
 - [x] Background discovery/indexing with progress bar, checked/total/indexed/error counts, cancellation,
   graceful shutdown and safe manual restart after interruption. Discovery paths are spooled to
   SQLite instead of accumulating a library-sized Python list.
-- [x] System/light/dark themes; theme and thumbnail-size preferences persist.
+- [x] Automatic desktop light/dark theming and a persistent thumbnail-size preference.
 
-Additional working features: filename search, sort modes, favorites. Startup migration and catalog
+Additional working features include favorites and a Recently Added view. Startup migration and catalog
 queries/actions run in workers. Viewer uses one background decode worker and falls back to Pillow
 when Qt lacks a supported image plugin. Originals are never moved, rewritten or deleted.
 
@@ -289,3 +289,11 @@ convention checks and dependency checks passed. Regression coverage verifies leg
 favorites, ratings, tags, cache markers and theme/thumbnail preferences, plus both console names.
 Renamed wheel/source distributions and a base `img-0.1.0-x86_64.AppImage` were built; the AppImage
 passed version, isolated startup and desktop-entry checks, and its SHA-256 was verified.
+
+## Desktop visual refresh
+
+- [x] Theme-aware icons for library navigation, folder actions and viewer controls.
+- [x] Refined sidebar, clearer Add folder action, and a centered empty-library state.
+- [x] Caption-free photo tiles, with filenames in tooltips and accessible names.
+- [x] Main toolbar limited to folder actions. Library browsing uses capture order, with import order
+  in Recently Added. The dedicated Search view remains available.

@@ -141,12 +141,17 @@ def test_keyboard_navigation_and_accessible_names(
 
     # Assert
     assert window.sidebar.accessibleName() == "Library sections"
-    assert window.search.accessibleName() == "Search photo filenames"
-    assert window.sort.accessibleName() == "Sort photos"
+    assert window.grid.accessibleName() == "Photo library"
+
+    # Act
+    qtbot.keyClick(window, Qt.Key.Key_F, modifier=Qt.KeyboardModifier.ControlModifier)
+    qtbot.waitUntil(window.search_view.query.hasFocus)
+
+    # Assert
+    assert window.showing_search
 
     # Arrange
-    qtbot.keyClick(window, Qt.Key.Key_F, modifier=Qt.KeyboardModifier.ControlModifier)
-    qtbot.waitUntil(window.search.hasFocus)
+    window.sidebar.setCurrentRow(0)
 
     # Act
     qtbot.keyClick(window, Qt.Key.Key_3, modifier=Qt.KeyboardModifier.AltModifier)

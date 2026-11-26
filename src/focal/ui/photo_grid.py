@@ -14,7 +14,7 @@ from PySide6.QtCore import (
     QThreadPool,
     Signal,
 )
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import QListView, QStyledItemDelegate, QStyleOptionViewItem
 
 from focal.core.jobs import Job
@@ -25,6 +25,7 @@ from focal.database.store import Photo, Store
 PAGE_SIZE = 200
 MAX_PAGES = 8
 MAX_ICONS = 256
+FAVORITE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class PhotoModel(QAbstractListModel):
@@ -116,15 +117,17 @@ class PhotoModel(QAbstractListModel):
         self,
         index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
         role: int = Qt.ItemDataRole.DisplayRole,
-    ) -> str | QIcon | None:
+    ) -> str | QIcon | bool | None:
         """Return display metadata or an asynchronously loaded icon for a virtual row."""
-        if not index.isValid():
+        if not index.isValid() or role == Qt.ItemDataRole.DisplayRole:
             return None
         photo = self.photo_at(index.row())
         if photo is None:
-            return "Loading…" if role == Qt.ItemDataRole.DisplayRole else None
-        if role == Qt.ItemDataRole.DisplayRole:
-            return ("★ " if photo.favorite else "") + photo.filename
+            return "Loading…" if role == Qt.ItemDataRole.AccessibleTextRole else None
+        if role == Qt.ItemDataRole.AccessibleTextRole:
+            return f"{photo.filename}, favorite" if photo.favorite else photo.filename
+        if role == FAVORITE_ROLE:
+            return photo.favorite
         if role == Qt.ItemDataRole.ToolTipRole:
             score = self.scores.get(photo.id)
             return (
@@ -286,8 +289,7 @@ class PhotoModel(QAbstractListModel):
 class PhotoDelegate(QStyledItemDelegate):
     """Reserve a full tile before its asynchronously loaded decoration exists.
 
-    Otherwise QListView's uniform-size cache takes the first empty icon's
-    text-only size and clips every thumbnail when the images arrive.
+    Stable dimensions keep the first empty icon from shrinking subsequent tiles.
     """
 
     def __init__(self, view: QListView) -> None:
@@ -298,8 +300,28 @@ class PhotoDelegate(QStyledItemDelegate):
     def sizeHint(
         self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
     ) -> QSize:
-        """Reserve stable space for the thumbnail and caption before icons arrive."""
+        """Reserve stable space for the thumbnail before icons arrive."""
         return self.view.gridSize()
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        """Draw the thumbnail and overlay a star in the corner of favorite tiles."""
+        super().paint(painter, option, index)
+        if not index.data(FAVORITE_ROLE):
+            return
+        badge = QtCore.QRect(option.rect.right() - 26, option.rect.top() + 7, 20, 20)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(option.palette.color(QPalette.ColorRole.Highlight))
+        painter.drawEllipse(badge)
+        painter.setPen(option.palette.color(QPalette.ColorRole.HighlightedText))
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "★")
+        painter.restore()
 
 
 class PhotoGrid(QListView):
@@ -321,7 +343,7 @@ class PhotoGrid(QListView):
         self.resize_thumbnails(160)
 
     def resize_thumbnails(self, size: int) -> None:
-        """Reserve thumbnail and caption space before scheduling a fresh grid layout."""
+        """Reserve thumbnail space before scheduling a fresh grid layout."""
         self.setIconSize(QSize(size, size))
-        self.setGridSize(QSize(size + 24, size + self.fontMetrics().height() + 24))
+        self.setGridSize(QSize(size + 24, size + 24))
         self.scheduleDelayedItemsLayout()
