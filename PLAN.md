@@ -39,7 +39,7 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Background detection/aligned embeddings; normalized boxes, private external embeddings and face crops.
 - [x] Model fingerprinting, checksum-specific caching including zero-face results, corruption repair and retry.
 - [x] Automatic normalized-cosine grouping into anonymous people; no automatic real-world naming.
-- [x] Paginated People view, face thumbnails, naming, merge/split, confirm/reject, assignment and ignore/restore.
+- [x] Paginated People list sorted by distinct photo count, click-to-rename, and face review and corrections.
 - [x] Persistent locks/rejections preserved during regrouping and same-version asset regeneration.
 - [x] Person-filtered virtual photo browsing and optional viewer face boxes with recognized-person metadata.
 - [x] Optional enable/disable, similarity/detection thresholds, background progress and cancellation.
@@ -49,8 +49,11 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 Setup and licenses: [docs/FACES.md](docs/FACES.md). No pretrained weights were downloaded in this session.
 Actual ONNX execution was tested with generated constant models and network connections blocked;
 pretrained-model recognition accuracy and CUDA acceleration have not been tested.
-Face candidate matching is faces × people, with bounded-memory streaming; vector acceleration and
-100k-face performance remain future optimization. Cancellation cannot interrupt one inference.
+Face candidate matching filters same-photo memberships and negative matches in SQL and reuses a
+bounded set of normalized embeddings during each run. A synthetic 300-face grouping pass with
+512-component embeddings and distinct identities took 1.35 s, down from 23.31 s on this host.
+Matching still scales with faces × people. Vector acceleration and 100k-face validation remain
+future work. Cancellation cannot interrupt one inference.
 Changed checksums/model fingerprints archive prior corrections rather than mapping them blindly to
 new detections. Process kills can leave orphan assets; automated biometric purge/garbage collection
 is not implemented. Durable local AI job recovery is included in Phase 4.
@@ -303,3 +306,11 @@ passed version, isolated startup and desktop-entry checks, and its SHA-256 was v
 The display name and primary launcher are `pidx`. The distribution is `pidx-photos` and the
 desktop and Flatpak ID is `io.github.pidx.img`. The `focal` command alias, internal package,
 legacy storage paths, catalog and persisted format identifiers remain compatible.
+
+## Folder indexing performance
+
+JPEG thumbnails use reduced-size decoding while retaining original oriented dimensions. The scanner
+reads existing catalog state in bounded batches and keeps per-file writes and cancellation.
+On this host, 80 generated 12-megapixel JPEGs imported in 1.08 s, down from 5.81 s. For 1,000
+generated tiny JPEGs, an unchanged rescan took 0.046 s, down from 0.292 s. These runs excluded
+optional ExifTool, face recognition and semantic indexing.

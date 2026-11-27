@@ -7,14 +7,14 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
 
 from PIL import ExifTags, Image, ImageOps
-from sqlalchemy import select
+from sqlalchemy import Connection, select
 
 from focal.core.metadata import extra_metadata, gps_coordinates
 from focal.core.thumbnails import ensure_cache, save_thumbnail
@@ -46,7 +46,9 @@ class ScanProgress:
 def capture_date(metadata: dict[str, str], mtime: float) -> str:
     """Normalize valid EXIF capture time or label the filesystem-time fallback."""
     for key in ("DateTimeOriginal", "CreateDate", "DateTime"):
-        value = metadata.get(key, "")
+        value = metadata.get(key)
+        if not value:
+            continue
         for pattern in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
             try:
                 captured = datetime.strptime(value[:19], pattern)
@@ -80,11 +82,20 @@ def inspect_image(path: Path, cache: Path) -> dict:
         gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
         for key, value in gps.items():
             metadata[ExifTags.GPSTAGS.get(key, str(key))] = str(value)
-        image = ImageOps.exif_transpose(source)
-        width, height = image.size
-        image.thumbnail((512, 512))
-        if not thumbnail.exists():
-            save_thumbnail(image, thumbnail)
+        needs_thumbnail = not thumbnail.exists()
+        if source.format == "JPEG":
+            width, height = source.size
+            if exif.get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+                width, height = height, width
+            if needs_thumbnail:
+                source.draft("RGB", (512, 512))
+                ImageOps.exif_transpose(source, in_place=True)
+        else:
+            # Some decoders apply orientation during load and update the source dimensions.
+            ImageOps.exif_transpose(source, in_place=True)
+            width, height = source.size
+        if needs_thumbnail:
+            save_thumbnail(source, thumbnail)
     metadata.update(extra_metadata(path))
     # Do not commit a mixed snapshot if a file changed while it was being read.
     after = path.stat()
@@ -105,6 +116,26 @@ def inspect_image(path: Path, cache: Path) -> dict:
         longitude=longitude,
         metadata_version=1,
     )
+
+
+def _discovered_paths(
+    connection: Connection,
+) -> Iterator[tuple[str, int | None, str | None, int | None, int | None, bool | None]]:
+    """Read discovered paths and their current catalog state in bounded, ordered batches."""
+    after = ""
+    while True:
+        with connection.exec_driver_sql(
+            "SELECT seen.path, photos.metadata_version, photos.thumbnail, photos.size, "
+            "photos.mtime_ns, photos.missing FROM seen LEFT JOIN photos ON photos.path=seen.path "
+            "WHERE seen.path > ? ORDER BY seen.path LIMIT 200",
+            (after,),
+        ) as result:
+            rows = result.all()
+        if not rows:
+            return
+        for filename, version, thumbnail, size, mtime_ns, missing in rows:
+            yield filename, version, thumbnail, size, mtime_ns, missing
+        after = rows[-1][0]
 
 
 def scan(
@@ -145,7 +176,6 @@ def scan(
     with store.engine.connect() as connection:
         connection.exec_driver_sql("DROP TABLE IF EXISTS temp.seen")
         connection.exec_driver_sql("CREATE TEMP TABLE seen (path TEXT PRIMARY KEY)")
-        paths = None
         try:
             report(ScanProgress("Discovering"))
             discovered = 0
@@ -176,26 +206,27 @@ def scan(
                         last_report = monotonic()
             connection.commit()
             report(ScanProgress("Indexing", total=discovered))
-            paths = connection.exec_driver_sql("SELECT path FROM seen ORDER BY path")
-            for completed, (filename,) in enumerate(paths, 1):
+            for completed, (filename, version, thumbnail, size, mtime_ns, missing) in enumerate(
+                _discovered_paths(connection), 1
+            ):
                 if cancel.is_set():
                     return processed, errors
                 path = Path(filename)
                 try:
                     stat = path.stat()
-                    with store.session() as session:
-                        old = session.scalar(select(Photo).where(Photo.path == str(path)))
-                        unchanged = bool(
-                            old
-                            and old.metadata_version == 1
-                            and Path(old.thumbnail).parent == cache
-                            and old.size == stat.st_size
-                            and old.mtime_ns == stat.st_mtime_ns
-                            and Path(old.thumbnail).exists()
-                        )
-                        if unchanged and old is not None and old.missing:
-                            old.missing = False
-                            session.commit()
+                    unchanged = (
+                        version == 1
+                        and thumbnail is not None
+                        and Path(thumbnail).parent == cache
+                        and size == stat.st_size
+                        and mtime_ns == stat.st_mtime_ns
+                        and Path(thumbnail).exists()
+                    )
+                    if unchanged and missing:
+                        with store.session.begin() as session:
+                            photo = session.scalar(select(Photo).where(Photo.path == filename))
+                            if photo is not None:
+                                photo.missing = False
                     if not unchanged:
                         values = inspect_image(path, cache)
                         # Preserve identity and organization for an unambiguous move within this root.
@@ -235,7 +266,6 @@ def scan(
                         )
                     )
                     last_report = monotonic()
-            paths.close()
             if complete and not cancel.is_set():
                 connection.exec_driver_sql(
                     "UPDATE photos SET missing=1 WHERE folder=? AND path NOT IN (SELECT path FROM seen)",
@@ -244,7 +274,5 @@ def scan(
                 connection.commit()
             return processed, errors
         finally:
-            if paths is not None:
-                paths.close()
             connection.exec_driver_sql("DROP TABLE IF EXISTS temp.seen")
             connection.commit()

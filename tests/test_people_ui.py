@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QInputDialog
+from PySide6.QtWidgets import QLineEdit
 from pytestqt.qtbot import QtBot
 from test_core import dataset
 from test_faces import FakeProvider
@@ -23,14 +23,12 @@ from focal.ui.people_view import PeopleView
 from focal.ui.photo_viewer import PhotoViewer
 
 
-def test_people_pipeline_and_corrections_in_background(
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: Path) -> None:
     """Verify people pipeline and corrections in background."""
 
     # Arrange
     root = tmp_path / "photos"
-    dataset(root)
+    dataset(root, 5)
     store = Store(tmp_path / "db")
     save_config(store, FaceConfig(minimum_faces=1))
 
@@ -59,10 +57,14 @@ def test_people_pipeline_and_corrections_in_background(
     # Act
     view.start_index()
     qtbot.waitUntil(lambda: view.running is None and view.people.count() == 2, timeout=5000)
-    qtbot.waitUntil(lambda: view.faces.count() == 2)
+    qtbot.waitUntil(lambda: view.faces.count() == 3)
 
     # Assert
     assert "Suggested" in view.faces.item(0).text()
+    assert [view.people.item(i).text() for i in range(2)] == [
+        f"Person {card.id} ({count})"
+        for card, count in zip(view.people_records, (3, 2), strict=True)
+    ]
 
     # Arrange
     face_id = view.faces.item(0).data(Qt.ItemDataRole.UserRole)
@@ -71,12 +73,39 @@ def test_people_pipeline_and_corrections_in_background(
     qtbot.waitUntil(
         lambda: any("Confirmed" in view.faces.item(i).text() for i in range(view.faces.count()))
     )
-    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Alice", True))
-    view.rename()
+    qtbot.waitUntil(lambda: not view.jobs)
+    position = view.people.visualItemRect(view.people.item(0)).center()
+
+    # Act
+    qtbot.mouseClick(view.people.viewport(), Qt.MouseButton.LeftButton, pos=position)
+    editor = view.people.findChild(QLineEdit)
+
+    # Assert
+    assert editor is not None
+    assert editor.selectedText() == view.people_records[0].name
+
+    # Act
+    qtbot.keyClicks(editor, "Discarded")
+    qtbot.keyClick(editor, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: view.people.findChild(QLineEdit) is None)
+
+    # Assert
+    assert view.people.item(0).text() == f"{view.people_records[0].name} (3)"
+    assert not view.mutations
+
+    # Act
+    qtbot.mouseClick(view.people.viewport(), Qt.MouseButton.LeftButton, pos=position)
+    editor = view.people.findChild(QLineEdit)
+    assert editor is not None
+    qtbot.keyClicks(editor, "Alice")
+    qtbot.keyClick(editor, Qt.Key.Key_Return)
     qtbot.waitUntil(
         lambda: any("Alice" in view.people.item(i).text() for i in range(view.people.count()))
     )
     qtbot.waitUntil(lambda: not view.jobs)
+    # Assert
+    assert view.people.item(0).text() == "Alice (3)"
+
     # A second pass reuses the loaded provider and detection cache.
     # Act
     view.start_index()
@@ -84,7 +113,7 @@ def test_people_pipeline_and_corrections_in_background(
 
     # Assert
     assert len(providers) == 1
-    assert providers[0].calls == 4
+    assert providers[0].calls == 5
 
     # Act
     qtbot.waitUntil(lambda: not view.jobs)

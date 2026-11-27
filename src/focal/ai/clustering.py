@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Sequence
+from operator import mul
 from pathlib import Path
 
 
@@ -27,4 +28,4 @@ def cosine(left: Sequence[float], right: Sequence[float]) -> float:
     """Return normalized cosine similarity for compatible embedding dimensions."""
     if len(left) != len(right):
         return -1.0
-    return sum(a * b for a, b in zip(left, right))
+    return sum(map(mul, left, right))

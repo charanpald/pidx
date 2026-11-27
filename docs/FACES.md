@@ -93,11 +93,13 @@ group visible. Automatic suppression does not delete detections or modify origin
 
 ## Review and correct people
 
-People and face thumbnails are paginated in groups of 100. Person IDs are displayed beside names.
-Select a person, then one or more face thumbnails to use the correction controls.
+People and face thumbnails are paginated in groups of 100. People are listed by photo count, highest
+first. Each photo with a current, non-ignored match counts once. Hover over a name to see its ID.
+Select one or more face thumbnails to use the correction controls.
 
-- **Name** sets a user-provided name and confirms that group's existing detections. New automatic
-  matches to that identity remain suggestions until reviewed.
+- Click a name or focus it and press **F2** to edit it in the list. Press **Enter** to save or
+  **Escape** to cancel. Renaming confirms the group’s existing detections. Future automatic matches
+  remain suggestions until reviewed.
 - **Confirm** locks selected matches to their current person.
 - **Split / reject** moves selected faces to a new anonymous person, locks them, and records a negative
   match against their former person.

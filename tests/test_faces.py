@@ -13,6 +13,7 @@ from PIL import Image
 from sqlalchemy import select
 from test_core import dataset
 
+from focal.ai import faces as face_module
 from focal.ai.clustering import normalize
 from focal.ai.faces import FaceService
 from focal.ai.models import Detection, FaceConfig, load_config, save_config
@@ -50,12 +51,23 @@ def library(tmp_path: Path) -> tuple[Store, FaceService, Path]:
     return store, FaceService(store), root
 
 
-def test_index_cluster_and_cache(library: tuple[Store, FaceService, Path]) -> None:
-    """Verify index cluster and cache."""
+def test_index_cluster_and_cache(
+    library: tuple[Store, FaceService, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Group compatible detections and reuse their normalized vectors during the pass."""
 
     # Arrange
     store, service, _ = library
     provider = FakeProvider()
+    read = face_module.read_embedding
+    reads: list[str] = []
+
+    def record_embedding(path: str) -> tuple[float, ...]:
+        """Count reads while retaining the production validation and normalization."""
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(face_module, "read_embedding", record_embedding)
 
     # Act
     index_result = service.index(provider, threading.Event())
@@ -68,6 +80,7 @@ def test_index_cluster_and_cache(library: tuple[Store, FaceService, Path]) -> No
 
     # Assert
     assert cluster_result == 4
+    assert len(reads) == len(set(reads)) == 4
 
     # Act
     people = service.people()
@@ -226,6 +239,14 @@ def test_same_photo_faces_never_auto_merge(library: tuple[Store, FaceService, Pa
     # Assert
     assert len(people) == 2
     assert all(card.count == 4 for card in people)
+
+    # Act
+    service.merge(people[1].id, people[0].id)
+    merged = service.people()
+
+    # Assert
+    assert len(merged) == 1
+    assert merged[0].count == 4
 
 
 def test_zero_faces_cache_failure_retry_and_cancellation(

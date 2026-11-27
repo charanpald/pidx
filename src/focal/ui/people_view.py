@@ -7,18 +7,28 @@ import threading
 from collections.abc import Callable
 
 from PySide6 import QtWidgets
-from PySide6.QtCore import QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QIcon, QImage, QPixmap
+from PySide6.QtCore import (
+    QAbstractItemModel,
+    QModelIndex,
+    QPersistentModelIndex,
+    QSize,
+    Qt,
+    QThreadPool,
+    Signal,
+)
+from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -38,6 +48,32 @@ from focal.core.jobs import Job
 from focal.ui.face_settings import FaceSettings
 
 LIMIT = 100
+PERSON_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class PersonNameDelegate(QStyledItemDelegate):
+    """Edit the name in its list row and leave the photo count as display-only text."""
+
+    renamed = Signal(int, str)
+
+    def setEditorData(self, editor: QWidget, index: QModelIndex | QPersistentModelIndex) -> None:
+        """Populate the text editor with the bare name and select it for replacement."""
+        if isinstance(editor, QLineEdit):
+            editor.setAccessibleName("Person name")
+            editor.setText(index.data(PERSON_NAME_ROLE))
+            editor.selectAll()
+
+    def setModelData(
+        self,
+        editor: QWidget,
+        model: QAbstractItemModel,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        """Send a changed name to the worker and keep the row unchanged until it succeeds."""
+        if isinstance(editor, QLineEdit):
+            name = editor.text().strip()
+            if name and name != index.data(PERSON_NAME_ROLE):
+                self.renamed.emit(index.data(Qt.ItemDataRole.UserRole), name)
 
 
 class PeopleView(QWidget):
@@ -102,7 +138,14 @@ class PeopleView(QWidget):
         body = QHBoxLayout()
         left = QVBoxLayout()
         self.people = QListWidget()
-        self.people.setIconSize(QSize(64, 64))
+        self.people.setAccessibleName("People by photo count")
+        self.people.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        delegate = PersonNameDelegate(self.people)
+        delegate.renamed.connect(self.save_name)
+        self.people.setItemDelegate(delegate)
+        self.people.itemClicked.connect(self.rename)
+        rename_shortcut = QShortcut(QKeySequence("F2"), self.people, self.rename)
+        rename_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         self.people.currentRowChanged.connect(self.select_person)
         left.addWidget(self.people)
         paging = QHBoxLayout()
@@ -143,7 +186,6 @@ class PeopleView(QWidget):
         self.face_actions: list[QPushButton] = []
         for text, callback, group in [
             ("Photos", self.browse, self.person_actions),
-            ("Name", self.rename, self.person_actions),
             ("Merge into…", self.merge, self.person_actions),
             ("Confirm", self.confirm, self.face_actions),
             ("Split / reject", self.split, self.face_actions),
@@ -327,33 +369,29 @@ class PeopleView(QWidget):
         selected_id = self.selected.id if self.selected else None
         include_ignored = self.show_ignored_groups.isChecked()
 
-        def read(
-            cancel: threading.Event, progress: Callable[[str], None]
-        ) -> tuple[list[PersonCard], list[QImage]]:
-            """Load the requested records or image data outside the GUI thread."""
-            cards = self.service.people(offset, LIMIT + 1, include_ignored=include_ignored)
-            return cards, [QImage(card.thumbnail) for card in cards[:LIMIT]]
+        def read(cancel: threading.Event, progress: Callable[[str], None]) -> list[PersonCard]:
+            """Read identities and photo counts off the GUI thread."""
+            return self.service.people(offset, LIMIT + 1, include_ignored=include_ignored)
 
         job = Job(read)
 
-        def ready(result: tuple[list[PersonCard], list[QImage]]) -> None:
+        def ready(cards: list[PersonCard]) -> None:
             """Apply a completed worker result only to the current view generation."""
             if generation != self.generation:
                 return
-            cards, images = result
             self.people_records = cards[:LIMIT]
             self.people.clear()
             self.selected = None
             self.faces.clear()
             self.next.setEnabled(len(cards) > LIMIT)
             self.prev.setEnabled(offset > 0)
-            for card, image in zip(self.people_records, images):
-                self.people.addItem(
-                    QListWidgetItem(
-                        QIcon(QPixmap.fromImage(image)),
-                        f"{card.name} · ID {card.id}\n{card.count} detections (including ignored)",
-                    )
-                )
+            for card in self.people_records:
+                item = QListWidgetItem(f"{card.name} ({card.count:,})")
+                item.setToolTip(f"Person ID {card.id} · Click or press F2 to rename")
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+                item.setData(Qt.ItemDataRole.UserRole, card.id)
+                item.setData(PERSON_NAME_ROLE, card.name)
+                self.people.addItem(item)
             if not cards:
                 self.heading.setText(
                     "No visible groups. Choose Find faces or enable Show ignored groups to review small groups."
@@ -400,7 +438,7 @@ class PeopleView(QWidget):
             return
         person = self.selected
         offset, include = self.face_offset, self.ignored.isChecked()
-        self.heading.setText(f"{person.name} · ID {person.id} · select faces to correct matches")
+        self.heading.setText(f"{person.name} ({person.count:,})")
 
         def read(
             cancel: threading.Event, progress: Callable[[str], None]
@@ -461,21 +499,21 @@ class PeopleView(QWidget):
             self.browsePerson.emit(self.selected.id, self.selected.name)
 
     def rename(self) -> None:
-        """Prompt for an explicit identity name and retain the user correction."""
-        if self.selected:
-            person = self.selected
-            name, accepted = QInputDialog.getText(
-                self, "Name this person", "Name:", text=person.name
-            )
-            if accepted and name.strip():
-                self.edit(lambda: self.service.rename(person.id, name))
+        """Open the inline name editor for the selected person while edits are available."""
+        item = self.people.currentItem()
+        if item is not None and not self.mutations and self.running is None:
+            self.people.editItem(item)
+
+    def save_name(self, person_id: int, name: str) -> None:
+        """Persist an inline rename through the serialized identity correction worker."""
+        self.edit(lambda: self.service.rename(person_id, name))
 
     def target(self, title: str) -> int | None:
         """Choose an existing identity as the destination of a manual correction."""
         value, accepted = QInputDialog.getInt(
             self,
             title,
-            "Target person ID (shown beside each name in the People list):",
+            "Target person ID (hover over a name in the People list):",
             1,
             1,
             2147483647,

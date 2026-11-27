@@ -239,7 +239,12 @@ def test_cancel_during_discovery_does_not_hide_existing_photos(tmp_path: Path) -
     assert scan_result_2 == (0, 0)
 
 
-def test_orientation_and_capture_date_fallback(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("extension", "width", "height"), [("jpg", 120, 80), ("jpg", 4033, 3025), ("tiff", 120, 80)]
+)
+def test_orientation_and_capture_date_fallback(
+    tmp_path: Path, extension: str, width: int, height: int
+) -> None:
     """Verify orientation and capture date fallback."""
 
     # Arrange
@@ -251,17 +256,18 @@ def test_orientation_and_capture_date_fallback(tmp_path: Path) -> None:
     cache.mkdir()
     exif = Image.Exif()
     exif[274] = 6
-    Image.new("RGB", (120, 80)).save(root / "rotated.jpg", exif=exif)
+    photo = root / f"rotated.{extension}"
+    Image.new("RGB", (width, height)).save(photo, exif=exif)
 
     # Act
-    values = inspect_image(root / "rotated.jpg", cache)
+    values = inspect_image(photo, cache)
 
     # Assert
-    assert (values["width"], values["height"]) == (80, 120)
+    assert (values["width"], values["height"]) == (height, width)
     assert values["capture"]
     assert "File modification time" in json.loads(values["metadata_json"])["CaptureDateSource"]
     with Image.open(values["thumbnail"]) as thumbnail:
-        assert thumbnail.height > thumbnail.width
+        assert thumbnail.width < thumbnail.height <= 512
 
 
 def test_interrupted_scan_can_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

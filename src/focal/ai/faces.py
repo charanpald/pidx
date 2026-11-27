@@ -42,12 +42,11 @@ def visible_faces() -> tuple[ColumnElement[bool], ...]:
 
 @dataclass(frozen=True)
 class PersonCard:
-    """Present an identity, current face support, and its representative crop."""
+    """Present an identity and its count of distinct photos with a valid match."""
 
     id: int
     name: str
     count: int
-    thumbnail: str
 
 
 @dataclass(frozen=True)
@@ -76,14 +75,15 @@ class FaceService:
     def people(
         self, offset: int = 0, limit: int = 100, include_ignored: bool = False
     ) -> list[PersonCard]:
-        """Page supported identities using current, available, non-manually-ignored face support."""
+        """Page supported identities by distinct visible photos, with stable ID ties."""
+        photo_count = func.count(Face.photo_id.distinct()).filter(Face.ignored.is_(False))
         statement = (
-            select(Person.id, Person.name, func.count(Face.id), func.min(Face.id))
+            select(Person.id, Person.name, photo_count)
             .join(Face, Face.person_id == Person.id)
             .join(Photo, Photo.id == Face.photo_id)
             .where(*visible_faces(), Person.merged_into.is_(None))
             .group_by(Person.id)
-            .order_by(Person.name, Person.id)
+            .order_by(photo_count.desc(), Person.id)
             .offset(offset)
             .limit(limit)
         )
@@ -93,13 +93,8 @@ class FaceService:
             )
         with self.store.session() as session:
             return [
-                PersonCard(
-                    pid,
-                    name or f"Person {pid}",
-                    count,
-                    str(session.scalar(select(Face.thumbnail).where(Face.id == face_id)) or ""),
-                )
-                for pid, name, count, face_id in session.execute(statement)
+                PersonCard(pid, name or f"Person {pid}", count)
+                for pid, name, count in session.execute(statement)
             ]
 
     def faces(
@@ -463,6 +458,23 @@ class FaceService:
                     .where(Face.locked.is_(False), Face.ignored.is_(False), Face.active.is_(True))
                     .values(person_id=None)
                 )
+        # Retain a bounded prefix of frequently revisited vectors for this run only.
+        # Keeping it across sequential candidate scans avoids eviction on every large pass.
+        embeddings: dict[str, tuple[float, ...]] = {}
+        remaining_components = 1_048_576
+
+        def embedding(path: str) -> tuple[float, ...]:
+            """Reuse normalized private vectors within this invocation's memory budget."""
+            nonlocal remaining_components
+            cached = embeddings.get(path)
+            if cached is not None:
+                return cached
+            vector = read_embedding(path)
+            if len(embeddings) < 2048 and len(vector) <= remaining_components:
+                embeddings[path] = vector
+                remaining_components -= len(vector)
+            return vector
+
         count = last_id = 0
         while not cancel.is_set():
             with self.store.session() as session:
@@ -482,8 +494,15 @@ class FaceService:
                 if face is None:
                     break
                 last_id = face.id
-                vector = read_embedding(face.embedding_path)
+                vector = embedding(face.embedding_path)
                 rejected = select(FaceRejection.person_id).where(FaceRejection.face_id == face.id)
+                same_photo = select(Face.person_id).where(
+                    Face.photo_id == face.photo_id,
+                    Face.source_checksum == face.source_checksum,
+                    Face.active.is_(True),
+                    Face.ignored.is_(False),
+                    Face.person_id.is_not(None),
+                )
                 # A fixed representative avoids transitive chains of barely similar faces.
                 representatives = (
                     select(func.min(Face.id))
@@ -494,31 +513,23 @@ class FaceService:
                         Face.ignored.is_(False),
                         Face.model_id == face.model_id,
                         Face.person_id.not_in(rejected),
+                        Face.person_id.not_in(same_photo),
                     )
                     .group_by(Face.person_id)
                 )
                 best_id, best_score = None, threshold
-                for candidate in session.scalars(
-                    select(Face).where(Face.id.in_(representatives)).order_by(Face.id)
-                ).yield_per(128):
+                candidates = (
+                    select(Face.person_id, Face.embedding_path)
+                    .where(Face.id.in_(representatives))
+                    .order_by(Face.id)
+                    .execution_options(yield_per=128)
+                )
+                for person_id, embedding_path in session.execute(candidates):
                     if cancel.is_set():
                         return count
-                    same_photo = session.scalar(
-                        select(Face.id)
-                        .where(
-                            Face.photo_id == face.photo_id,
-                            Face.source_checksum == face.source_checksum,
-                            Face.active.is_(True),
-                            Face.ignored.is_(False),
-                            Face.person_id == candidate.person_id,
-                        )
-                        .limit(1)
-                    )
-                    if same_photo is not None:
-                        continue
-                    score = cosine(vector, read_embedding(candidate.embedding_path))
+                    score = cosine(vector, embedding(embedding_path))
                     if score >= best_score:
-                        best_id, best_score = candidate.person_id, score
+                        best_id, best_score = person_id, score
             with self.store.session.begin() as session:
                 current = session.get(Face, face.id)
                 if (
