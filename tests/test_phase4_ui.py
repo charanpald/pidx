@@ -10,7 +10,7 @@ from typing import NoReturn
 import pytest
 from PIL import Image
 from PySide6.QtCore import QItemSelectionModel, Qt, QThreadPool
-from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QDialog, QInputDialog, QLabel, QMessageBox
 from pytestqt.qtbot import QtBot
 from test_core import dataset
 
@@ -58,8 +58,10 @@ def test_all_phase_four_sections_are_enabled_and_browse(
         view = window.extra_views[name]
         assert view.isVisible() and not window.grid.isVisible()
         qtbot.waitUntil(lambda: not view.jobs)
-        if name in ("Timeline", "Albums"):
-            qtbot.waitUntil(lambda: view.model.total > 0)
+        if name == "Timeline":
+            assert window.timeline_view.days
+        if name == "Albums":
+            qtbot.waitUntil(lambda: window.collections["Albums"].model.total > 0)
 
     # Act
     window.sidebar.setCurrentRow(names.index("All Photos"))
@@ -71,6 +73,88 @@ def test_all_phase_four_sections_are_enabled_and_browse(
     # Act / Assert
     window.close()
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=5000)
+
+
+def test_timeline_tree_filters_day_sections(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Browse a month by capture day and open the clicked photo in the scoped viewer."""
+    # Arrange
+    root, cache = tmp_path / "photos", tmp_path / "cache"
+    dataset(root, 4)
+    store = Store(tmp_path / "db")
+    scan(store, root, cache, threading.Event())
+    with store.session.begin() as session:
+        for photo, date in zip(
+            session.query(Photo).order_by(Photo.id),
+            ("2025:04:12", "2025:04:10", "2025:03:15", "2024:01:01"),
+            strict=True,
+        ):
+            photo.capture = date + " 12:00:00"
+    window = MainWindow(store, cache, AppConfig(monitoring=False))
+    qtbot.addWidget(window)
+    window.show()
+    timeline = window.timeline_view
+
+    # Act
+    window.sidebar.setCurrentRow(1)
+    qtbot.waitUntil(lambda: len(timeline.days) == 4)
+
+    # Assert
+    assert timeline.tree.topLevelItemCount() == 3
+    year = timeline.tree.topLevelItem(1)
+    assert year is not None
+    assert year.text(0) == "2025"
+    assert year.isExpanded()
+    assert year.childCount() == 2
+    april = year.child(0)
+    assert april is not None
+    assert april.data(0, Qt.ItemDataRole.UserRole) == "2025:04"
+
+    # Act
+    timeline.tree.setCurrentItem(april)
+    qtbot.waitUntil(lambda: len(timeline.days) == 2)
+
+    # Assert
+    content = timeline.photo_scroll.widget()
+    assert content is not None
+    sections = content.findChildren(QLabel)
+    assert len(sections) == 2
+    assert "12" in sections[0].text()
+    assert "10" in sections[1].text()
+    assert [model.photos[0].capture[:10] for _, model in timeline.days] == [
+        "2025:04:12",
+        "2025:04:10",
+    ]
+
+    # Arrange
+    opened: list[tuple[int, str, int]] = []
+
+    def inspect_viewer(viewer: PhotoViewer) -> int:
+        """Wait for each requested original and record the viewer position and date."""
+        qtbot.waitUntil(lambda: not viewer.decode_jobs)
+        if viewer.current is not None:
+            opened.append((viewer.position, viewer.current.capture[:10], viewer.total))
+            viewer.navigate(-1)
+            qtbot.waitUntil(lambda: not viewer.decode_jobs)
+            if viewer.current is not None:
+                opened.append((viewer.position, viewer.current.capture[:10], viewer.total))
+        return 0
+
+    monkeypatch.setattr(PhotoViewer, "exec", inspect_viewer)
+    grid, model = timeline.days[1]
+    position = grid.visualRect(model.index(0)).center()
+
+    # Act
+    qtbot.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=position)
+    qtbot.mouseDClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=position)
+
+    # Assert
+    assert opened == [(1, "2025:04:10", 2), (0, "2025:04:12", 2)]
+
+    # Cleanup
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible())
 
 
 def test_album_ui_rename_membership_trash_and_restore(

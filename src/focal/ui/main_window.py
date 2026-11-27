@@ -49,6 +49,7 @@ from focal.ui.photo_viewer import PhotoViewer
 from focal.ui.places_view import PlacesView
 from focal.ui.search_view import SearchView
 from focal.ui.settings_view import SettingsDialog
+from focal.ui.timeline_view import TimelineView
 
 
 class MainWindow(QMainWindow):
@@ -85,7 +86,7 @@ class MainWindow(QMainWindow):
         self.showing_search = False
         # Retain pre-rebrand preference keys so theme and thumbnail choices survive.
         self.settings = QSettings("focal", "focal")
-        self.setWindowTitle("img · Your photos, at home")
+        self.setWindowTitle("pidx · Your photos, at home")
         self.resize(1240, 820)
         self.setAcceptDrops(True)
         central = QWidget()
@@ -103,7 +104,7 @@ class MainWindow(QMainWindow):
         brand_icon = QLabel()
         brand_icon.setPixmap(QApplication.windowIcon().pixmap(32, 32))
         brand_layout.addWidget(brand_icon)
-        brand = QLabel("img")
+        brand = QLabel("pidx")
         brand.setObjectName("libraryBrand")
         brand_layout.addWidget(brand, 1)
         sidebar_layout.addLayout(brand_layout)
@@ -167,12 +168,14 @@ class MainWindow(QMainWindow):
         content.addWidget(self.search_view, 1)
         self.collections = {
             name: CollectionsView(name, store, self.pool, self.viewer_pool, self)
-            for name in ("Albums", "Timeline", "Duplicates", "Trash")
+            for name in ("Albums", "Duplicates", "Trash")
         }
         self.places_view = PlacesView(store, self.pool, self.viewer_pool, self)
-        self.extra_views: dict[str, CollectionsView | PlacesView] = {
+        self.timeline_view = TimelineView(store, self.pool, self.viewer_pool, self)
+        self.extra_views: dict[str, CollectionsView | PlacesView | TimelineView] = {
             **self.collections,
             "Places": self.places_view,
+            "Timeline": self.timeline_view,
         }
         for view in self.extra_views.values():
             view.setVisible(False)
@@ -200,10 +203,13 @@ class MainWindow(QMainWindow):
         for grid in [
             self.grid,
             self.search_view.grid,
-            *(view.grid for view in self.extra_views.values()),
+            self.places_view.grid,
+            *(view.grid for view in self.collections.values()),
         ]:
             grid.resize_thumbnails(slider.value())
             slider.valueChanged.connect(grid.resize_thumbnails)
+        self.timeline_view.resize_thumbnails(slider.value())
+        slider.valueChanged.connect(self.timeline_view.resize_thumbnails)
         slider.valueChanged.connect(lambda value: self.settings.setValue("thumbnail_size", value))
         bottom.addWidget(slider)
         content.addLayout(bottom)
@@ -245,12 +251,12 @@ class MainWindow(QMainWindow):
         )
         action(
             help_menu,
-            "&About img",
+            "&About pidx",
             "",
             lambda: QMessageBox.about(
                 self,
-                "About img",
-                f"img {__version__}\nLocal, non-destructive photo management for Linux.\nMIT license. Maps: Natural Earth, public domain.\nOptional model weights have their own licenses.\nNo telemetry or cloud inference.",
+                "About pidx",
+                f"pidx {__version__}\nLocal, non-destructive photo management for Linux.\nMIT license. Maps: Natural Earth, public domain.\nOptional model weights have their own licenses.\nNo telemetry or cloud inference.",
             ),
         )
         label_controls(self)
@@ -771,7 +777,7 @@ class MainWindow(QMainWindow):
         """Display an operation failure unless the application is already closing."""
         if self.closing:
             return
-        QMessageBox.warning(self, "img could not complete the operation", message)
+        QMessageBox.warning(self, "pidx could not complete the operation", message)
 
     def open_photo(self, index: QtCore.QModelIndex) -> None:
         """Open the selected row with navigation across the full filtered catalog."""

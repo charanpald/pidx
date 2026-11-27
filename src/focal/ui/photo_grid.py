@@ -34,8 +34,8 @@ class PhotoModel(QAbstractListModel):
     failure = Signal(str)
     totalChanged = Signal(int)
 
-    def __init__(self, store: Store, pool: QThreadPool) -> None:
-        """Bind the catalog and pool and initialize bounded metadata, icon, and request state."""
+    def __init__(self, store: Store, pool: QThreadPool, photos: list[Photo] | None = None) -> None:
+        """Initialize caches, optionally with one bounded page already read by a worker."""
         super().__init__()
         self.store, self.pool = store, pool
         self.pages: OrderedDict[int, list[Photo]] = OrderedDict()
@@ -52,7 +52,9 @@ class PhotoModel(QAbstractListModel):
         self.sort_key = "capture"
         self.fetching = False
         self.generation = 0
-        self.total = 0
+        self.total = len(photos) if photos is not None else 0
+        if photos is not None:
+            self.pages[0] = photos
 
     @property
     def photos(self) -> list[Photo]:
@@ -337,13 +339,12 @@ class PhotoGrid(QListView):
         self.setLayoutMode(QListView.LayoutMode.Batched)
         self.setBatchSize(100)
         self.setUniformItemSizes(True)
-        self.setSpacing(12)
         self.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
         self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.resize_thumbnails(160)
 
     def resize_thumbnails(self, size: int) -> None:
-        """Reserve thumbnail space before scheduling a fresh grid layout."""
+        """Set tile dimensions with tighter vertical than horizontal padding."""
         self.setIconSize(QSize(size, size))
-        self.setGridSize(QSize(size + 24, size + 24))
+        self.setGridSize(QSize(size + 24, size + 8))
         self.scheduleDelayedItemsLayout()

@@ -127,7 +127,7 @@ def scan(
     cache = cache.expanduser().resolve()
     data = Path(str(store.engine.url.database)).resolve().parent
     if root == cache or root == data:
-        raise ValueError("Choose a photo directory, not img's data or cache directory")
+        raise ValueError("Choose a photo directory, not pidx's data or cache directory")
     ensure_cache(cache)
     with store.session.begin() as session:
         session.merge(Folder(path=str(root)))

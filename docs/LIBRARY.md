@@ -1,6 +1,6 @@
 # Albums, timeline, duplicates and library care
 
-All organization lives in img's local catalog. Original files are read-only: favorites, ratings,
+All organization lives in pidx's local catalog. Original files are read-only: favorites, ratings,
 albums, Trash, rotation and duplicate review never rewrite, rename or delete them.
 
 ## Organize and browse
@@ -11,8 +11,9 @@ albums, Trash, rotation and duplicate review never rewrite, rename or delete the
 - In **All Photos**, select multiple photos and right-click to toggle favorites, set a rating,
   add them to an existing/new album, or move them to catalog Trash. The viewer also has a rating
   control and a **Tags & albums** tab. The **Favorites** sidebar remains available.
-- **Timeline** groups photos by year, month or day of capture. Photos without valid capture EXIF use
-  their file modification time, labeled in viewer metadata. Groups and photo grids are paginated.
+- **Timeline** has an expandable year and month tree. Select a year, month or **All dates** to
+  browse paginated photos under daily headings. Photos without valid capture EXIF use their file
+  modification time, labeled in viewer metadata.
 - **Search → Structured filters** includes minimum rating, album, favorite, tags, person, camera and
   inclusive date filters. These SQL constraints work without a semantic model. The main toolbar can
   sort by rating; zero means unrated.
@@ -61,7 +62,7 @@ monitoring, startup or durable-job recovery.
 
 Monitoring is enabled by default. Directory events are debounced, with up to 2,048 directory watches.
 A periodic scan (default five minutes) and startup reconciliation cover missed events, changed file
-contents and watch-limit failures. Scans prune img data/cache directories and symlinks. Use
+contents and watch-limit failures. Scans prune pidx data/cache directories and symlinks. Use
 **Rescan folders** for immediate reconciliation. Removing a folder in **Settings → Library folders**
 stops its watch and future periodic rescans, retaining already cataloged photos and organization.
 
@@ -79,7 +80,7 @@ Cancellation and shutdown wait for the current image decode/hash/inference; they
 that operation in the middle. Failed assets are retried on subsequent indexing.
 
 **Settings → Cache** sets the thumbnail directory and disk limit, or clears managed thumbnails.
-A new directory must be empty or already marked as img-managed. The default disk limit is 512 MiB;
+A new directory must be empty or already marked as pidx-managed. The default disk limit is 512 MiB;
 least-recently-used files are evicted after scans/settings changes and every minute. Concurrent reads
 can temporarily exceed this limit. The virtual grid separately bounds decoded icons and metadata.
 Missing thumbnails regenerate in workers from unchanged originals. Changing the cache directory
@@ -100,21 +101,21 @@ An existing destination is replaced only after the archive is complete. Backups 
 metadata and biometric assets, are created with user-only permissions, and are **not encrypted**.
 
 To restore, wait for other background work to finish and select **Restore backup and restart**.
-img validates paths, archive entries, checksums, SQLite integrity and relationships; restores over
+pidx validates paths, archive entries, checksums, SQLite integrity and relationships; restores over
 20 GiB uncompressed are refused. It extracts into a private staging directory, remaps external asset
 paths and keeps the live database unchanged until restart. Missing model weights disable that model
 rather than triggering a download. Vector snapshots rebuild from the restored authoritative embeddings
 when indexing/searching is requested. Original files and previous external assets are retained.
 
 A consistent `before-restore.sqlite` safety snapshot is retained beside the active database. On restart,
-img acquires its single-application catalog lock and applies the verified replacement before opening
-SQLite. If automatic relaunch fails, open img again to finish the staged restore. A second application
+pidx acquires its single-application catalog lock and applies the verified replacement before opening
+SQLite. If automatic relaunch fails, open pidx again to finish the staged restore. A second application
 instance cannot open the same library while the first holds this lock.
 
-For manual recovery from the safety snapshot, first close img and keep a copy of its entire data
+For manual recovery from the safety snapshot, first close pidx and keep a copy of its entire data
 folder. Remove any `pending-restore.json` marker to cancel an unapplied restore. Rename the current
 `library.sqlite` and its `-wal`/`-shm` sidecars out of the way, copy `before-restore.sqlite` to
-`library.sqlite`, then launch img. Prior assets have not been purged, so their existing paths remain
+`library.sqlite`, then launch pidx. Prior assets have not been purged, so their existing paths remain
 available. Retained restore directories/safety files are not automatically garbage collected.
 
 ## Remaining validation limits

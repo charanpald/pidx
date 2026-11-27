@@ -7,7 +7,7 @@ import tempfile
 from importlib.resources import files
 from pathlib import Path
 
-APP_ID = "io.github.img_photos.img"
+APP_ID = "io.github.pidx.img"
 
 
 def desktop_entry(command: list[str]) -> str:
@@ -24,11 +24,11 @@ def desktop_entry(command: list[str]) -> str:
         return '"' + value.replace("\\", "\\\\") + '"'
 
     return (
-        "[Desktop Entry]\nType=Application\nName=img\n"
+        "[Desktop Entry]\nType=Application\nName=pidx\n"
         "Comment=Organize and search your local photo library\n"
-        f"Exec={' '.join(quote(argument) for argument in command)}\nIcon=img\n"
+        f"Exec={' '.join(quote(argument) for argument in command)}\nIcon=pidx\n"
         "Terminal=false\nCategories=Graphics;Photography;\nStartupNotify=true\n"
-        "StartupWMClass=img\n"
+        "StartupWMClass=pidx\n"
     )
 
 
@@ -36,8 +36,8 @@ def install_desktop(data_home: Path, command: list[str]) -> list[Path]:
     """Atomically install the explicitly requested per-user launcher and application icon."""
     targets = {
         data_home / "applications" / f"{APP_ID}.desktop": desktop_entry(command).encode(),
-        data_home / "icons/hicolor/scalable/apps/img.svg": files("focal")
-        .joinpath("resources/img.svg")
+        data_home / "icons/hicolor/scalable/apps/pidx.svg": files("focal")
+        .joinpath("resources/pidx.svg")
         .read_bytes(),
     }
     for destination, content in targets.items():

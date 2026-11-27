@@ -1,4 +1,4 @@
-"""Verify img branding preserves existing libraries, cache ownership, and user preferences."""
+"""Verify pidx branding preserves existing libraries, cache ownership, and user preferences."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from focal.services.tags import TagService
 from focal.ui import main_window
 
 
-def test_img_reopens_legacy_catalog_cache_and_preferences(
+def test_pidx_reopens_legacy_catalog_cache_and_preferences(
     qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify the name change retains existing photo IDs, organization, cache, and preferences."""
@@ -70,15 +70,15 @@ def test_img_reopens_legacy_catalog_cache_and_preferences(
 
     # Assert
     assert directory == legacy
-    assert not (data_home / "img").exists()
+    assert not (data_home / "pidx").exists()
     assert reopened.page(favorites=True)[0].id == photo_id
     assert reopened.count(filters=SearchFilters(tags=("Keep",), minimum_rating=4)) == 1
     assert (cache / CACHE_MARKER).read_text() == "Focal thumbnail cache v1\n"
     assert settings_keys == [("focal", "focal")]
     assert preferences.value("theme") == "Dark"
     assert window.grid.iconSize().width() == 208
-    assert window.windowTitle().startswith("img ·")
-    assert any(label.text() == "img" for label in window.findChildren(QLabel))
+    assert window.windowTitle().startswith("pidx ·")
+    assert any(label.text() == "pidx" for label in window.findChildren(QLabel))
     assert (photos / "image-0.jpg").read_bytes() == original
 
     # Cleanup
@@ -90,20 +90,20 @@ def test_img_reopens_legacy_catalog_cache_and_preferences(
 def test_desktop_entry_uses_img_identity() -> None:
     """Verify desktop menus and taskbar grouping use the new display name and icon."""
     # Arrange
-    command = ["/opt/img/bin/img"]
+    command = ["/opt/pidx/bin/pidx"]
 
     # Act
     entry = desktop_entry(command)
 
     # Assert
-    assert APP_ID == "io.github.img_photos.img"
-    assert "\nName=img\n" in entry
-    assert "\nIcon=img\n" in entry
-    assert "\nStartupWMClass=img\n" in entry
+    assert APP_ID == "io.github.pidx.img"
+    assert "\nName=pidx\n" in entry
+    assert "\nIcon=pidx\n" in entry
+    assert "\nStartupWMClass=pidx\n" in entry
 
 
-@pytest.mark.parametrize("command", ["img", "focal"])
-def test_primary_and_legacy_commands_report_img(command: str) -> None:
+@pytest.mark.parametrize("command", ["pidx", "focal"])
+def test_primary_and_legacy_commands_report_pidx(command: str) -> None:
     """Verify both installed entry points launch the renamed application."""
     # Arrange
     executable = Path(sys.executable).parent / command
@@ -115,4 +115,4 @@ def test_primary_and_legacy_commands_report_img(command: str) -> None:
 
     # Assert
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == f"img {__version__}"
+    assert result.stdout.strip() == f"pidx {__version__}"

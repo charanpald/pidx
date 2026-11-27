@@ -185,7 +185,7 @@ class BackupService:
         safety snapshot. Cancellation removes incomplete staging and never replaces the live catalog.
         """
         if (self.root / "pending-restore.json").exists():
-            raise ValueError("A restore is already prepared; restart img to apply it")
+            raise ValueError("A restore is already prepared; restart pidx to apply it")
         directory = self.root / ("restore-" + uuid.uuid4().hex)
         directory.mkdir(mode=0o700)
         prepared = False
@@ -244,7 +244,7 @@ class BackupService:
             temporary_marker.write_text(json.dumps(marker))
             temporary_marker.replace(self.root / "pending-restore.json")
             prepared = True
-            progress("Restore verified and prepared. Restart img to apply it.")
+            progress("Restore verified and prepared. Restart pidx to apply it.")
             return directory
         finally:
             if not prepared:

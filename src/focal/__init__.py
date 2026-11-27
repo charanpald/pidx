@@ -1,4 +1,4 @@
-"""Implement img under the legacy package name for import and catalog compatibility."""
+"""Implement pidx under the legacy package name for import and catalog compatibility."""
 
 from __future__ import annotations
 

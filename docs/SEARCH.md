@@ -7,12 +7,12 @@ usable without the optional ML dependencies.
 
 ## Install and set up
 
-For a CPU-only installation, install PyTorch's CPU wheels first, then img's optional features:
+For a CPU-only installation, install PyTorch's CPU wheels first, then pidx's optional features:
 
 ```sh
 .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
 .venv/bin/pip install -e '.[semantic,vector]'
-.venv/bin/img
+.venv/bin/pidx
 ```
 
 The `semantic` extra provides OpenCLIP, Torch and safetensors. The optional `vector` extra adds CPU
@@ -48,7 +48,7 @@ not supported by this adapter. Pickle-based `.pt`/`.bin` checkpoints are not acc
 
 Image and text inference always load explicit local weights with automatic weight initialization
 sources disabled. The same model/checkpoint supplies both encoders. Model fingerprints include the
-checkpoint SHA-256, architecture, OpenCLIP version and img preprocessing version; incompatible
+checkpoint SHA-256, architecture, OpenCLIP version and pidx preprocessing version; incompatible
 spaces are never mixed. The provider is loaded once and reused in a single worker. No inference runs
 on the GUI thread.
 

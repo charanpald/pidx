@@ -16,6 +16,6 @@ def acquire_catalog_lock(data: Path) -> BinaryIO:
     except BlockingIOError:
         handle.close()
         raise RuntimeError(
-            "This img library is already open in another application instance"
+            "This pidx library is already open in another application instance"
         ) from None
     return handle

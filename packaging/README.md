@@ -1,6 +1,6 @@
 # Linux release builds
 
-img provides wheel/source distributions and a relocatable **base AppDir/AppImage**. The base
+pidx provides wheel/source distributions and a relocatable **base AppDir/AppImage**. The base
 standalone build includes Python, Qt, catalog features and offline maps. It intentionally omits optional
 face/OpenCLIP/FAISS libraries; use a Python installation with the optional extras for AI, or build the
 AI profile below. No distribution contains pretrained model weights. All downloads remain explicit.
@@ -12,24 +12,27 @@ Use Python 3.12+ on Linux. See the root README for runtime system libraries and 
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev,release]'
-.venv/bin/img --version
-.venv/bin/img --install-desktop
-.venv/bin/img
+.venv/bin/pidx --version
+.venv/bin/pidx --install-desktop
+.venv/bin/pidx
 ```
 
 `--install-desktop` explicitly writes only the user's XDG applications entry and scalable icon.
 The command uses the absolute interpreter path, so no graphical-session PATH edit is required.
 Run it again after moving/recreating a venv. It does not register file associations or import folders.
-To remove integration, remove `io.github.img_photos.img.desktop` from your user applications
-folder and `img.svg` from `icons/hicolor/scalable/apps`. Catalog and originals are unaffected.
+To remove integration, remove `io.github.pidx.img.desktop` from your user applications
+folder and `pidx.svg` from `icons/hicolor/scalable/apps`. Catalog and originals are unaffected.
 
 ## Upgrading the application name
 
-`img` is the primary command; `focal` remains an alias. Existing Python/AppImage catalogs, caches,
+`pidx` is the primary command; `focal` remains an alias. Existing Python/AppImage catalogs, caches,
 model installations and preferences keep their legacy `focal` storage paths and format identifiers.
-The desktop ID is now `io.github.img_photos.img`. After explicitly installing the new launcher,
-an old `io.github.focal_photos.Focal.desktop` entry may be removed from the user applications folder
-if it is still present; this does not affect the library.
+The Python distribution is now `pidx-photos`. If `img-photos` is already installed in the same
+environment, uninstall it before installing `pidx-photos` so both distributions do not own the same
+package files. Uninstalling the old distribution leaves your library in place.
+
+After running `pidx --install-desktop`, any previous `io.github.img_photos.img.desktop` or
+`io.github.focal_photos.Focal.desktop` entry may be removed from the user applications folder.
 
 A self-built older Flatpak uses a different per-app sandbox directory. Export a catalog/asset backup
 from that installation and restore it explicitly in the renamed sandbox, including selected models
@@ -64,8 +67,8 @@ artifact was tested only on its build host. Use a clean base environment to avoi
 libraries. Wayland/X11 and graphics/font dependencies still require a functioning host desktop.
 
 ```sh
-.release-venv/bin/python packaging/build_appdir.py --output dist/img-0.1.0.AppDir
-QT_QPA_PLATFORM=offscreen dist/img-0.1.0.AppDir/AppRun --smoke-test
+.release-venv/bin/python packaging/build_appdir.py --output dist/pidx-0.1.0.AppDir
+QT_QPA_PLATFORM=offscreen dist/pidx-0.1.0.AppDir/AppRun --smoke-test
 ```
 
 The builder refuses to overwrite an existing AppDir. It includes shared Qt libraries, third-party
@@ -78,21 +81,21 @@ on a connected build machine, verify upstream checksums and pass both local file
 
 ```sh
 APPIMAGE_EXTRACT_AND_RUN=1 .release-venv/bin/python packaging/build_appdir.py \
-  --output dist/img-0.1.0.AppDir \
+  --output dist/pidx-0.1.0.AppDir \
   --appimagetool /absolute/path/appimagetool.AppImage \
   --runtime-file /absolute/path/runtime-x86_64
 ```
 
-This produces `dist/img-0.1.0-x86_64.AppImage` and its SHA-256 file, with compression limited to two
+This produces `dist/pidx-0.1.0-x86_64.AppImage` and its SHA-256 file, with compression limited to two
 workers. Neither build-tool discovery nor runtime fetching happens implicitly. Use a fresh output
 path if an AppDir already exists. See the [AppImage tool](https://github.com/AppImage/appimagetool)
 and [AppDir specification](https://docs.appimage.org/reference/appdir.html) for tool/runtime details.
 
 ```sh
-chmod +x dist/img-0.1.0-x86_64.AppImage
-./dist/img-0.1.0-x86_64.AppImage --version
-./dist/img-0.1.0-x86_64.AppImage --install-desktop
-./dist/img-0.1.0-x86_64.AppImage
+chmod +x dist/pidx-0.1.0-x86_64.AppImage
+./dist/pidx-0.1.0-x86_64.AppImage --version
+./dist/pidx-0.1.0-x86_64.AppImage --install-desktop
+./dist/pidx-0.1.0-x86_64.AppImage
 ```
 
 For hosts without working FUSE, prefix commands with `APPIMAGE_EXTRACT_AND_RUN=1`. For a manual
@@ -109,15 +112,15 @@ Model weights remain user-selected and separately licensed.
 
 ## Flatpak recipe — not yet runtime-validated
 
-`flatpak/io.github.img_photos.img.json` packages the above versioned AppDir against the Freedesktop
+`flatpak/io.github.pidx.img.json` packages the above versioned AppDir against the Freedesktop
 25.08 runtime. Build the AppDir on Ubuntu 24.04 (or a compatible older baseline) first; an arbitrary
 new-host AppDir is not guaranteed to run against that runtime. Install the matching SDK/runtime with
 Flatpak on the build host before running:
 
 ```sh
-flatpak-builder --user --force-clean build/flatpak packaging/flatpak/io.github.img_photos.img.json
-flatpak-builder --user --install --force-clean build/flatpak packaging/flatpak/io.github.img_photos.img.json
-flatpak run io.github.img_photos.img
+flatpak-builder --user --force-clean build/flatpak packaging/flatpak/io.github.pidx.img.json
+flatpak-builder --user --install --force-clean build/flatpak packaging/flatpak/io.github.pidx.img.json
+flatpak run io.github.pidx.img
 ```
 
 No network permission or broad home-directory access is granted. Pictures is read-only; additional
@@ -135,8 +138,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
 .venv/bin/ruff format --check src tests packaging
 .venv/bin/mypy src/focal tests packaging
 .venv/bin/python packaging/check_conventions.py
-desktop-file-validate packaging/img.desktop
-QT_QPA_PLATFORM=offscreen .venv/bin/img --smoke-test
+desktop-file-validate packaging/pidx.desktop
+QT_QPA_PLATFORM=offscreen .venv/bin/pidx --smoke-test
 .venv/bin/python tests/benchmark_catalog.py --count 100000
 ```
 

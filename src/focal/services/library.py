@@ -109,8 +109,15 @@ class LibraryService:
                         )
                     )
 
-    def timeline(self, unit: str = "Month", offset: int = 0, limit: int = 100) -> list[Collection]:
-        """Page capture-time groups at the requested year, month, or day granularity."""
+    def timeline(
+        self,
+        unit: str = "Month",
+        offset: int = 0,
+        limit: int = 100,
+        *,
+        years: tuple[str, ...] | None = None,
+    ) -> list[Collection]:
+        """Page capture-time groups, optionally restricted to the given capture years."""
         length = {"Year": 4, "Month": 7, "Day": 10}[unit]
         prefix = func.substr(Photo.capture, 1, length)
         statement = (
@@ -121,6 +128,8 @@ class LibraryService:
             .offset(offset)
             .limit(limit)
         )
+        if years is not None:
+            statement = statement.where(func.substr(Photo.capture, 1, 4).in_(years))
         with self.store.session() as session:
             return [
                 Collection(

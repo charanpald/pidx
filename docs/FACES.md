@@ -8,7 +8,7 @@ through an internet service, assign real names automatically, or transmit images
 
 ```sh
 .venv/bin/pip install -e '.[faces]'
-.venv/bin/img
+.venv/bin/pidx
 ```
 
 The optional extra installs InsightFace, ONNX Runtime, NumPy and OpenCV. The base application remains
@@ -52,7 +52,7 @@ Full production-weight downloads have not been exercised in this development ses
 **Weight licenses differ from the source-code license.** InsightFace's source is MIT; its upstream
 pretrained weights are restricted to non-commercial research. Do not infer permission for personal,
 production or commercial use from the source license. Check the exact terms and obtain separate
-permission or appropriately licensed weights for your intended use. img bundles no weights and
+permission or appropriately licensed weights for your intended use. pidx bundles no weights and
 grants no rights to third-party models. All three presets display this restriction before download.
 
 For other licensed models, choose **Custom · Use my own ONNX files**. Select absolute paths to a
@@ -61,7 +61,7 @@ acknowledge them and enable recognition. Files must be self-contained ONNX (exte
 are unsupported). The custom-file option never downloads anything.
 
 CPU is the default. **Advanced settings** exposes inference device and grouping/detection thresholds.
-Explicit local filenames are passed to the inference adapter even for downloaded presets; img avoids
+Explicit local filenames are passed to the inference adapter even for downloaded presets; pidx avoids
 `FaceAnalysis()` model-name initialization and its implicit downloads. ONNX Runtime telemetry is
 disabled. Loading, inference and grouping run in one background worker and reuse the loaded provider.
 Missing/incompatible dependencies/models produce a recoverable error without stopping browsing.
@@ -121,12 +121,12 @@ Two different detections from the same image are not automatically assigned to o
 
 The database contains people, detections, normalized bounding boxes, assignments/locks, negative
 matches and completed photo/model runs. Crop JPEGs and normalized embedding JSON files live under
-`$XDG_DATA_HOME/focal/faces` beside the catalog; the directory is private to your user. img data directories use mode 0700 and the catalog uses mode 0600. These files are
+`$XDG_DATA_HOME/focal/faces` beside the catalog; the directory is private to your user. pidx data directories use mode 0700 and the catalog uses mode 0600. These files are
 sensitive biometric data, not disposable thumbnails. Include them with the catalog in protected backups.
 Original photos remain untouched.
 
 Each model space is fingerprinted from both ONNX files, the InsightFace version, detection threshold
-and img preprocessing version. Incompatible spaces are never compared. Unchanged images, including
+and pidx preprocessing version. Incompatible spaces are never compared. Unchanged images, including
 images without faces, reuse completed results. Missing/corrupt assets are regenerated while preserving
 existing correction rows. Failed images are not marked complete and retry on the next Find faces.
 

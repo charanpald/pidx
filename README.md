@@ -1,7 +1,7 @@
-# img
+# pidx
 
 A local, non-destructive photo library for Linux, written in Python and Qt 6.
-img imports and rescans folders, indexes metadata, caches thumbnails, browses a virtual grid,
+pidx imports and rescans folders, indexes metadata, caches thumbnails, browses a virtual grid,
 and displays full-resolution photos. Favorites, automatic desktop theming, local face recognition,
 People review, semantic search, suggested/manual tags, albums, timeline, offline Places, duplicate
 review, ratings, catalog Trash, monitoring and verified backups are implemented. See [PLAN.md](PLAN.md)
@@ -17,7 +17,7 @@ plugins and host libraries are available. Install ExifTool from your distributio
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/img
+.venv/bin/pidx
 ```
 
 Install optional HEIF indexing with `.venv/bin/pip install -e '.[heif]'`. Viewer HEIF support also
@@ -33,7 +33,7 @@ and theme controls are in the toolbar. Folders are monitored by default, with pe
 
 ## Desktop and release builds
 
-Run `.venv/bin/img --install-desktop` to add a per-user application-menu launcher with the bundled
+Run `.venv/bin/pidx --install-desktop` to add a per-user application-menu launcher with the bundled
 icon and an absolute executable path. `--version` prints the version; `--smoke-test` checks startup in
 temporary storage. **File**, **View** and **Help** menus expose keyboard shortcuts and About information.
 Use Ctrl+O to add folders, Ctrl+F to open Search, Ctrl+, for settings and F1 for keyboard help. The
@@ -73,9 +73,9 @@ licensing, filters, recovery and limitations.
 
 ## Local storage and safety
 
-img retains the previous `focal` storage directories, settings keys, cache markers and internal
+pidx retains the previous `focal` storage directories, settings keys, cache markers and internal
 Python package so existing catalogs, model installations and preferences continue to work.
-The `img` command is primary; `focal` remains a compatibility alias.
+The `pidx` command is primary; `focal` remains a compatibility alias.
 
 
 Catalog: `$XDG_DATA_HOME/focal/library.sqlite` (default `~/.local/share/focal`).

@@ -43,8 +43,8 @@ def restart_command() -> tuple[str, list[str]]:
 
 def main() -> int:
     """Parse command-line options and run the application or release utility."""
-    parser = argparse.ArgumentParser(description="img — local, non-destructive photo manager")
-    parser.add_argument("--version", action="version", version=f"img {__version__}")
+    parser = argparse.ArgumentParser(description="pidx — local, non-destructive photo manager")
+    parser.add_argument("--version", action="version", version=f"pidx {__version__}")
     parser.add_argument(
         "--install-desktop",
         action="store_true",
@@ -76,15 +76,15 @@ def main() -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     app = QApplication(sys.argv)
-    app.setApplicationName("img")
+    app.setApplicationName("pidx")
     app.setOrganizationName("focal")
     app.setApplicationVersion(__version__)
     app.setDesktopFileName(APP_ID)
-    app.setWindowIcon(QIcon(str(files("focal").joinpath("resources/img.svg"))))
+    app.setWindowIcon(QIcon(str(files("focal").joinpath("resources/pidx.svg"))))
     app.setStyle("Fusion")
     QImageReader.setAllocationLimit(512)
-    opening = QLabel("img · Opening your local library…")
-    opening.setWindowTitle("img")
+    opening = QLabel("pidx · Opening your local library…")
+    opening.setWindowTitle("pidx")
     opening.setMargin(40)
     opening.show()
     pool = QThreadPool()
@@ -134,7 +134,7 @@ def main() -> int:
                 if window.busy():
                     QTimer.singleShot(50, finish_smoke)
                 else:
-                    print(f"img {__version__}: isolated startup OK", flush=True)
+                    print(f"pidx {__version__}: isolated startup OK", flush=True)
                     window.close()
 
             QTimer.singleShot(50, finish_smoke)
@@ -176,7 +176,7 @@ def main() -> int:
         executable, arguments = restart_command()
         started, _ = QProcess.startDetached(executable, arguments)
         if not started:
-            logging.error("Restore is staged. Open img again to finish restoration.")
+            logging.error("Restore is staged. Open pidx again to finish restoration.")
     if temporary:
         temporary.cleanup()
     return result

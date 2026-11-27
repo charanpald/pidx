@@ -30,7 +30,7 @@ def ensure_cache(path: Path, adopt_legacy: bool = False) -> None:
             for item in entries
         )
     ):
-        raise ValueError("Choose an empty cache directory or an existing img thumbnail cache")
+        raise ValueError("Choose an empty cache directory or an existing pidx thumbnail cache")
     temporary = path / (".cache-marker-" + uuid.uuid4().hex)
     temporary.write_text("Focal thumbnail cache v1\n")
     temporary.replace(marker)

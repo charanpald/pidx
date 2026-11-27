@@ -1,0 +1,26 @@
+{
+  "app-id": "io.github.pidx.img",
+  "runtime": "org.freedesktop.Platform",
+  "runtime-version": "25.08",
+  "sdk": "org.freedesktop.Sdk",
+  "command": "pidx",
+  "finish-args": [
+    "--socket=wayland", "--socket=fallback-x11", "--share=ipc", "--device=dri",
+    "--filesystem=xdg-pictures:ro"
+  ],
+  "modules": [{
+    "name": "pidx",
+    "buildsystem": "simple",
+    "build-commands": [
+      "mkdir -p /app/lib/pidx /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps /app/share/metainfo",
+      "cp -a AppRun usr build-info.json /app/lib/pidx/",
+      "printf '#!/bin/sh\nexec /app/lib/pidx/AppRun \"$@\"\n' > /app/bin/pidx",
+      "chmod 755 /app/bin/pidx",
+      "install -m644 io.github.pidx.img.desktop /app/share/applications/",
+      "sed -i 's/^Icon=pidx$/Icon=io.github.pidx.img/' /app/share/applications/io.github.pidx.img.desktop",
+      "install -m644 pidx.svg /app/share/icons/hicolor/scalable/apps/io.github.pidx.img.svg",
+      "install -m644 io.github.pidx.img.metainfo.xml /app/share/metainfo/"
+    ],
+    "sources": [{"type": "dir", "path": "../../dist/pidx-0.1.0.AppDir"}]
+  }]
+}

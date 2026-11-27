@@ -80,7 +80,7 @@ Forced-kill orphan cleanup and the 100k real-photo benchmark remain outstanding;
 ## Phase 4 — advanced features: implemented
 
 - [x] Full album create/rename/delete and batch membership management, including empty albums.
-- [x] Paginated year/month/day timeline with virtual photo browsing.
+- [x] Timeline with an expandable year/month tree, paginated day sections and full-scope viewer navigation.
 - [x] Exact SHA-256 groups and cached 64-bit dHash similarity groups, conservative leader-based
   matching, cancellable atomic publication and two-photo comparison with fitted previews.
 - [x] Batch favorites, catalog ratings (0–5), rating sorting/filtering and viewer editing.
@@ -294,6 +294,12 @@ passed version, isolated startup and desktop-entry checks, and its SHA-256 was v
 
 - [x] Theme-aware icons for library navigation, folder actions and viewer controls.
 - [x] Refined sidebar, clearer Add folder action, and a centered empty-library state.
-- [x] Caption-free photo tiles, with filenames in tooltips and accessible names.
+- [x] Caption-free photo tiles with compact row spacing, with filenames in tooltips and accessible names.
 - [x] Main toolbar limited to folder actions. Library browsing uses capture order, with import order
   in Recently Added. The dedicated Search view remains available.
+
+## pidx rename
+
+The display name and primary launcher are `pidx`. The distribution is `pidx-photos` and the
+desktop and Flatpak ID is `io.github.pidx.img`. The `focal` command alias, internal package,
+legacy storage paths, catalog and persisted format identifiers remain compatible.

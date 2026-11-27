@@ -47,7 +47,7 @@ def test_cli_version_and_isolated_startup_do_not_touch_user_storage(tmp_path: Pa
     )
 
     # Assert
-    assert result.returncode == 0 and result.stdout.strip() == f"img {__version__}"
+    assert result.returncode == 0 and result.stdout.strip() == f"pidx {__version__}"
 
     # Act
     result = subprocess.run(
@@ -116,13 +116,13 @@ def test_frozen_restart_relaunches_binary_without_python_flags(
     assert observed_restart_arguments_2 == []
 
     # Arrange
-    monkeypatch.setenv("APPIMAGE", "/persistent/img.AppImage")
+    monkeypatch.setenv("APPIMAGE", "/persistent/pidx.AppImage")
 
     # Act
     observed_restart_command_3 = restart_command()
 
     # Assert
-    assert observed_restart_command_3 == ("/persistent/img.AppImage", [])
+    assert observed_restart_command_3 == ("/persistent/pidx.AppImage", [])
 
 
 def test_keyboard_navigation_and_accessible_names(
@@ -271,6 +271,6 @@ def test_desktop_and_appstream_ids_match() -> None:
     # Assert
     assert component.findtext("id") == APP_ID
     assert component.findtext("launchable") == f"{APP_ID}.desktop"
-    assert (root / "resources/icons/img.svg").read_bytes() == (
-        root / "src/focal/resources/img.svg"
+    assert (root / "resources/icons/pidx.svg").read_bytes() == (
+        root / "src/focal/resources/pidx.svg"
     ).read_bytes()

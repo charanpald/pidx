@@ -2,7 +2,7 @@
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 [project]
-name = "img-photos"
+name = "pidx-photos"
 version = "0.1.0"
 description = "Local, non-destructive photo library for Linux"
 readme = "README.md"
@@ -20,7 +20,7 @@ faces = ["insightface>=0.7.3,<3", "onnxruntime>=1.20", "opencv-python>=4.10", "n
 semantic = ["open_clip_torch>=3.2,<4", "torch>=2.2", "safetensors>=0.4", "numpy>=1.26"]
 vector = ["faiss-cpu>=1.8"]
 [project.scripts]
-img = "focal.main:main"
+pidx = "focal.main:main"
 focal = "focal.main:main"
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -104,7 +104,7 @@ class InsightFaceProvider:
             from insightface import model_zoo
         except (ImportError, OSError) as error:
             raise RuntimeError(
-                "Install img's optional 'faces' dependencies; see docs/FACES.md"
+                "Install pidx's optional 'faces' dependencies; see docs/FACES.md"
             ) from error
         ort.disable_telemetry_events()
         provider = "CPUExecutionProvider" if config.device == "CPU" else "CUDAExecutionProvider"

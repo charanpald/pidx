@@ -127,9 +127,9 @@ including private functions, nested callbacks, test fixtures, test doubles, and 
 
 ## Application identity
 
-The user-facing name and primary command are `img`; the distribution is `img-photos` and desktop ID
-is `io.github.img_photos.img`. Keep the internal `focal` Python package, XDG `focal` directories,
+The user-facing name and primary command are `pidx`; the distribution is `pidx-photos` and desktop ID
+is `io.github.pidx.img`. Keep the internal `focal` Python package, XDG `focal` directories,
 QSettings keys, existing cache sentinel, model fingerprints and catalog schema identities compatible.
 Do not reset or relocate a user's catalog, presets or corrections as part of branding changes.
 The `focal` console command remains a backwards-compatible alias. New UI, launchers, artifacts and
-documentation must use `img`; original copyright notices and persisted format identifiers stay intact.
+documentation must use `pidx`; original copyright notices and persisted format identifiers stay intact.

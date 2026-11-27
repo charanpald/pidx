@@ -26,8 +26,8 @@ jobs:
       - run: ruff format --check src tests packaging
       - run: mypy src/focal tests packaging
       - run: python packaging/check_conventions.py
-      - run: desktop-file-validate packaging/img.desktop
-      - run: img --smoke-test
+      - run: desktop-file-validate packaging/pidx.desktop
+      - run: pidx --smoke-test
       - run: python packaging/release.py
       - uses: actions/upload-artifact@v4
         with:
@@ -45,10 +45,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0
       - run: python -m pip install -c packaging/constraints-release.txt -e '.[release]'
       - run: python packaging/build_appdir.py
-      - run: dist/img-0.1.0.AppDir/AppRun --version
-      - run: dist/img-0.1.0.AppDir/AppRun --smoke-test
-      - run: tar -C dist -czf dist/img-AppDir-x86_64.tar.gz img-0.1.0.AppDir
+      - run: dist/pidx-0.1.0.AppDir/AppRun --version
+      - run: dist/pidx-0.1.0.AppDir/AppRun --smoke-test
+      - run: tar -C dist -czf dist/pidx-AppDir-x86_64.tar.gz pidx-0.1.0.AppDir
       - uses: actions/upload-artifact@v4
         with:
           name: linux-appdir-x86_64
-          path: dist/img-AppDir-x86_64.tar.gz
+          path: dist/pidx-AppDir-x86_64.tar.gz

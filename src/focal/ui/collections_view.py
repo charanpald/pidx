@@ -1,4 +1,4 @@
-"""Browse and organize albums, timeline groups, duplicate candidates, and Trash."""
+"""Browse and organize albums, duplicate candidates, and Trash."""
 
 from __future__ import annotations
 
@@ -158,12 +158,8 @@ class CollectionsView(QWidget):
         layout.addWidget(title)
         controls = QHBoxLayout()
         self.kind = QComboBox()
-        self.kind.addItems(
-            ["Year", "Month", "Day"] if mode == "Timeline" else ["Exact copies", "Visually similar"]
-        )
-        if mode == "Timeline":
-            self.kind.setCurrentText("Month")
-        self.kind.setVisible(mode in {"Timeline", "Duplicates"})
+        self.kind.addItems(["Exact copies", "Visually similar"])
+        self.kind.setVisible(mode == "Duplicates")
         self.kind.currentIndexChanged.connect(self.reset)
         controls.addWidget(self.kind)
         self.buttons: list[QPushButton] = []
@@ -224,9 +220,7 @@ class CollectionsView(QWidget):
         self.grid = PhotoGrid(self.model)
         self.grid.setAccessibleName(f"{mode} photos")
         self.list.setAccessibleName(f"{mode} groups")
-        self.kind.setAccessibleName(
-            "Timeline grouping" if mode == "Timeline" else "Duplicate matching method"
-        )
+        self.kind.setAccessibleName("Duplicate matching method")
         self.grid.activated.connect(self.open_photo)
         body.addWidget(self.grid, 3)
         layout.addLayout(body, 1)
@@ -282,8 +276,6 @@ class CollectionsView(QWidget):
             """Load the requested records or image data outside the GUI thread."""
             if self.mode == "Albums":
                 return self.library.albums(offset, 101)
-            if self.mode == "Timeline":
-                return self.library.timeline(kind, offset, 101)
             if self.mode == "Duplicates":
                 return (
                     self.duplicates.exact(offset, 101)
@@ -404,7 +396,7 @@ class CollectionsView(QWidget):
             and QMessageBox.question(
                 self,
                 "Catalog Trash",
-                f"Move {len(snapshot[0])} selected photos to img Trash? Original files are not deleted.",
+                f"Move {len(snapshot[0])} selected photos to pidx Trash? Original files are not deleted.",
             )
             == QMessageBox.StandardButton.Yes
         ):

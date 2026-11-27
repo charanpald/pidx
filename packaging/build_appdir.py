@@ -17,7 +17,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_ID = "io.github.img_photos.img"
+APP_ID = "io.github.pidx.img"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 
 
@@ -57,7 +57,7 @@ def build(output: Path, with_ai: bool = False) -> Path:
             "--clean",
             "--onedir",
             "--name",
-            "img",
+            "pidx",
             "--paths",
             str(ROOT / "src"),
             "--distpath",
@@ -69,7 +69,7 @@ def build(output: Path, with_ai: bool = False) -> Path:
             "--collect-data",
             "focal",
             "--copy-metadata",
-            "img-photos",
+            "pidx-photos",
             "--hidden-import",
             "sqlalchemy.dialects.sqlite",
         ]
@@ -102,18 +102,18 @@ def build(output: Path, with_ai: bool = False) -> Path:
                 command.extend(["--exclude-module", package])
         command.append(str(ROOT / "packaging/entrypoint.py"))
         subprocess.run(command, check=True, cwd=ROOT)
-        appdir = stage / "img.AppDir"
-        shutil.copytree(stage / "frozen/img", appdir / "usr/bin")
+        appdir = stage / "pidx.AppDir"
+        shutil.copytree(stage / "frozen/pidx", appdir / "usr/bin")
         shutil.copy2(ROOT / "packaging/appimage/AppRun", appdir / "AppRun")
         (appdir / "AppRun").chmod(0o755)
-        shutil.copy2(ROOT / "resources/icons/img.svg", appdir / "img.svg")
-        (appdir / ".DirIcon").symlink_to("img.svg")
-        shutil.copy2(ROOT / "packaging/img.desktop", appdir / f"{APP_ID}.desktop")
-        shutil.copy2(ROOT / "packaging/io.github.img_photos.img.metainfo.xml", appdir)
+        shutil.copy2(ROOT / "resources/icons/pidx.svg", appdir / "pidx.svg")
+        (appdir / ".DirIcon").symlink_to("pidx.svg")
+        shutil.copy2(ROOT / "packaging/pidx.desktop", appdir / f"{APP_ID}.desktop")
+        shutil.copy2(ROOT / "packaging/io.github.pidx.img.metainfo.xml", appdir)
         metadata_dir = appdir / "usr/share/metainfo"
         metadata_dir.mkdir(parents=True)
-        shutil.copy2(ROOT / "packaging/io.github.img_photos.img.metainfo.xml", metadata_dir)
-        license_dir = appdir / "usr/share/licenses/img"
+        shutil.copy2(ROOT / "packaging/io.github.pidx.img.metainfo.xml", metadata_dir)
+        license_dir = appdir / "usr/share/licenses/pidx"
         license_dir.mkdir(parents=True)
         shutil.copy2(ROOT / "LICENSE", license_dir / "LICENSE")
         # Keep license notices alongside the shared libraries; AppDir remains unpackable/relinkable.
@@ -163,7 +163,7 @@ def build(output: Path, with_ai: bool = False) -> Path:
 def main() -> None:
     """Build a local AppDir and optionally generate an AppImage using explicitly supplied offline tools."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / f"dist/img-{VERSION}.AppDir")
+    parser.add_argument("--output", type=Path, default=ROOT / f"dist/pidx-{VERSION}.AppDir")
     parser.add_argument(
         "--with-ai",
         action="store_true",
@@ -183,7 +183,7 @@ def main() -> None:
     output = build(args.output, args.with_ai)
     print(output)
     if args.appimagetool:
-        image = output.parent / f"img-{VERSION}-{platform.machine()}.AppImage"
+        image = output.parent / f"pidx-{VERSION}-{platform.machine()}.AppImage"
         if image.exists():
             raise ValueError("AppImage output already exists")
         temporary_image = image.with_suffix(".AppImage.partial")

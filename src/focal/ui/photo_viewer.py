@@ -78,7 +78,7 @@ class PhotoViewer(QDialog):
         self.overlays: list = []
         self.generation = 0
         self.angle = 0
-        self.setWindowTitle("img · Photo viewer")
+        self.setWindowTitle("pidx · Photo viewer")
         self.resize(1100, 760)
         layout = QHBoxLayout(self)
         left = QVBoxLayout()
@@ -164,11 +164,11 @@ class PhotoViewer(QDialog):
                 actual_position = position % total
             else:
                 total = self.store.count(
-                    browse["query"],
-                    browse["favorites"],
-                    browse.get("person_id"),
-                    browse.get("filters"),
-                    browse.get("ranked_ids"),
+                    query=browse.get("query", ""),
+                    favorites=browse.get("favorites", False),
+                    person_id=browse.get("person_id"),
+                    filters=browse.get("filters"),
+                    ranked_ids=browse.get("ranked_ids"),
                 )
                 if total == 0:
                     raise OSError("No photos match this view anymore")

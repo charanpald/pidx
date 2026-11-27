@@ -330,7 +330,7 @@ class FaceService:
             committed = self._detect_impl(photo, provider, cancel, created, obsolete)
         finally:
             for path in obsolete if committed else created:
-                # Delete only img-generated assets within this service's private directory.
+                # Delete only pidx-generated assets within this service's private directory.
                 if (
                     path.parent == self.assets
                     and len(path.stem) == 32

@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=img
+Name=pidx
 Comment=Browse your local photo library
-Exec=img
-Icon=img
+Exec=pidx
+Icon=pidx
 Terminal=false
 Categories=Graphics;Photography;
 StartupNotify=true

@@ -66,7 +66,7 @@ class SettingsDialog(QDialog):
         self.journal = JobJournal(store)
         self.history_rows: list[BackgroundJob] = []
         self.retry_row: BackgroundJob | None = None
-        self.setWindowTitle("img settings")
+        self.setWindowTitle("pidx settings")
         self.resize(760, 650)
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -146,7 +146,7 @@ class SettingsDialog(QDialog):
         cache_form.addRow(clear)
         text = QLabel(
             "Only managed thumbnails are evicted; visible items regenerate as needed. Face crops, embeddings, "
-            "models and originals are not part of this cache. A new cache location must be empty or already managed by img."
+            "models and originals are not part of this cache. A new cache location must be empty or already managed by pidx."
         )
         text.setWordWrap(True)
         cache_form.addRow(text)
@@ -213,7 +213,7 @@ class SettingsDialog(QDialog):
             """Display the worker failure while retaining existing catalog data."""
             self.maintenance(False)
             if not job.cancel.is_set() and not self.closing:
-                QMessageBox.warning(self, "img settings", message.strip().splitlines()[-1])
+                QMessageBox.warning(self, "pidx settings", message.strip().splitlines()[-1])
                 self.status.setText(
                     "Operation failed; the live catalog and originals were retained."
                 )
@@ -317,7 +317,7 @@ class SettingsDialog(QDialog):
     def backup(self) -> None:
         """Choose a destination and create a verified catalog/asset backup in a worker."""
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Create img backup", "img-backup.zip", "img backup (*.zip)"
+            self, "Create pidx backup", "pidx-backup.zip", "pidx backup (*.zip)"
         )
         if filename:
             include = self.include_models.isChecked()
@@ -338,7 +338,7 @@ class SettingsDialog(QDialog):
             )
             return
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Restore img backup", "", "img backup (*.zip)"
+            self, "Restore pidx backup", "", "pidx backup (*.zip)"
         )
         if not filename:
             return
@@ -346,7 +346,7 @@ class SettingsDialog(QDialog):
             QMessageBox.question(
                 self,
                 "Replace catalog and restart",
-                "Restore this catalog and restart img? "
+                "Restore this catalog and restart pidx? "
                 "Current organization will be replaced; original files remain untouched. A safety database snapshot will be retained.",
             )
             != QMessageBox.StandardButton.Yes

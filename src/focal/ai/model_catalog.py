@@ -26,7 +26,7 @@ MODEL_GUIDE = (
 RELEASE = "https://github.com/deepinsight/insightface/releases/download/model-zoo"
 LICENSE_NOTICE = (
     "InsightFace pretrained weights are for non-commercial research only. "
-    "Other uses require appropriate separate permission. The weights are not covered by img's "
+    "Other uses require appropriate separate permission. The weights are not covered by pidx's "
     "MIT license. Review the upstream terms and confirm your intended use is permitted."
 )
 BLOCK = 256 * 1024
@@ -156,7 +156,7 @@ def download_payload(
 ) -> int:
     """Fetch an explicitly requested HTTPS payload with pinned size and digest validation."""
     report(DownloadProgress("Downloading", 0, size))
-    request = Request(url, headers={"User-Agent": "img/0.1 model installer"})
+    request = Request(url, headers={"User-Agent": "pidx/0.1 model installer"})
     received = 0
     digest = hashlib.sha256()
     last_report = time.monotonic()

@@ -75,5 +75,20 @@ def test_startup_thumbnails_show_complete_images(
             window.grid.visualRect(window.model.index(row)).height() >= resized for row in range(3)
         )
     )
+    # Act
+    window.grid.setFixedWidth(resized + 44)
+    qtbot.waitUntil(
+        lambda: (
+            window.grid.visualRect(window.model.index(1)).top()
+            > window.grid.visualRect(window.model.index(0)).top()
+        )
+    )
+
+    # Assert
+    first = window.grid.visualRect(window.model.index(0))
+    second = window.grid.visualRect(window.model.index(1))
+    assert resized <= second.top() - first.top() <= resized + 8
+
+    # Cleanup
     qtbot.waitUntil(lambda: not window.people_view.jobs and not window.search_view.jobs)
     window.close()

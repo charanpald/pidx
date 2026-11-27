@@ -1,6 +1,6 @@
 # Performance checks
 
-img keeps decoded thumbnail icons bounded to 256 and metadata pages to eight pages of 200 rows.
+pidx keeps decoded thumbnail icons bounded to 256 and metadata pages to eight pages of 200 rows.
 Selected uncached rows are resolved one metadata page at a time; viewer navigation queries the
 filtered catalog independently. SQL, discovery, image decoding and inference run in workers.
 Disk thumbnails are managed separately from sensitive face/embedding assets.
