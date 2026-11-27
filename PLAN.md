@@ -39,7 +39,8 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Background detection/aligned embeddings; normalized boxes, private external embeddings and face crops.
 - [x] Model fingerprinting, checksum-specific caching including zero-face results, corruption repair and retry.
 - [x] Automatic normalized-cosine grouping into anonymous people; no automatic real-world naming.
-- [x] Paginated People list sorted by distinct photo count, click-to-rename, and face review and corrections.
+- [x] Paginated People list sorted by distinct photo count, inline renaming, and face review and corrections.
+- [x] Double-click a face thumbnail to open its original in the full photo viewer.
 - [x] Persistent locks/rejections preserved during regrouping and same-version asset regeneration.
 - [x] Person-filtered virtual photo browsing and optional viewer face boxes with recognized-person metadata.
 - [x] Optional enable/disable, similarity/detection thresholds, background progress and cancellation.

@@ -95,7 +95,8 @@ group visible. Automatic suppression does not delete detections or modify origin
 
 People and face thumbnails are paginated in groups of 100. People are listed by photo count, highest
 first. Each photo with a current, non-ignored match counts once. Hover over a name to see its ID.
-Select one or more face thumbnails to use the correction controls.
+Select one or more face thumbnails to use the correction controls. Double-click a face thumbnail to
+open its full photo.
 
 - Click a name or focus it and press **F2** to edit it in the list. Press **Enter** to save or
   **Escape** to cancel. Renaming confirms the group’s existing detections. Future automatic matches

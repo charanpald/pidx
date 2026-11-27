@@ -125,8 +125,10 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     view.close()
 
 
-def test_people_photos_filter_and_viewer_overlay(qtbot: QtBot, tmp_path: Path) -> None:
-    """Verify people photos filter and viewer overlay."""
+def test_people_photos_filter_and_viewer_overlay(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open a face's original and verify person-scoped browsing and viewer overlays."""
 
     # Arrange
     root = tmp_path / "photos"
@@ -148,6 +150,36 @@ def test_people_photos_filter_and_viewer_overlay(qtbot: QtBot, tmp_path: Path) -
 
     # Assert
     assert window.showing_people
+
+    # Arrange
+    opened: list[tuple[int, int, int]] = []
+
+    def inspect_viewer(viewer: PhotoViewer) -> int:
+        """Wait for the original image and record its identity and scene dimensions."""
+        qtbot.waitUntil(lambda: viewer.current is not None)
+        photo = viewer.current
+        assert photo is not None
+        opened.append((photo.id, int(viewer.scene.width()), int(viewer.scene.height())))
+        return 0
+
+    monkeypatch.setattr(PhotoViewer, "exec", inspect_viewer)
+    faces = window.people_view.faces
+    qtbot.waitUntil(lambda: faces.count() == 2)
+    expected_id = service.faces(person_id=person.id)[1].photo_id
+    expected = next(photo for photo in store.page() if photo.id == expected_id)
+    position = faces.visualItemRect(faces.item(1)).center()
+
+    # Act
+    qtbot.mouseClick(faces.viewport(), Qt.MouseButton.LeftButton, pos=position)
+
+    # Assert
+    assert not opened
+
+    # Act
+    qtbot.mouseDClick(faces.viewport(), Qt.MouseButton.LeftButton, pos=position)
+
+    # Assert
+    assert opened == [(expected.id, expected.width, expected.height)]
 
     # Act
     window.browse_person(person.id, person.name)

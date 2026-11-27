@@ -49,6 +49,7 @@ from focal.ui.face_settings import FaceSettings
 
 LIMIT = 100
 PERSON_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
+FACE_PHOTO_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class PersonNameDelegate(QStyledItemDelegate):
@@ -80,6 +81,7 @@ class PeopleView(QWidget):
     """Present paginated identities and serialize inference and correction jobs."""
 
     browsePerson = Signal(int, str)
+    openFacePhoto = Signal(int)
     changed = Signal()
 
     def __init__(
@@ -167,6 +169,7 @@ class PeopleView(QWidget):
         self.faces.setGridSize(QSize(140, 140))
         self.faces.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.faces.itemSelectionChanged.connect(self.update_actions)
+        self.faces.itemDoubleClicked.connect(self.open_face_photo)
         right.addWidget(self.faces)
         face_paging = QHBoxLayout()
         self.prev_faces = QPushButton("Previous faces")
@@ -472,10 +475,15 @@ class PeopleView(QWidget):
                     QIcon(QPixmap.fromImage(image)), f"{state}\nPhoto {card.photo_id}"
                 )
                 item.setData(Qt.ItemDataRole.UserRole, card.id)
+                item.setData(FACE_PHOTO_ROLE, card.photo_id)
                 self.faces.addItem(item)
 
         job.signals.result.connect(ready)
         self.submit(job)
+
+    def open_face_photo(self, item: QListWidgetItem) -> None:
+        """Open the original associated with the double-clicked face crop."""
+        self.openFacePhoto.emit(item.data(FACE_PHOTO_ROLE))
 
     def ids(self) -> list[int]:
         """Return the face IDs explicitly selected for review or correction."""

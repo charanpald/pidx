@@ -161,6 +161,7 @@ class MainWindow(QMainWindow):
         self.people_view = PeopleView(self.face_service, self)
         self.people_view.setVisible(False)
         self.people_view.browsePerson.connect(self.browse_person)
+        self.people_view.openFacePhoto.connect(self.open_face_photo)
         self.people_view.changed.connect(self.refresh)
         content.addWidget(self.people_view, 1)
         self.search_view = SearchView(SemanticService(store), self.pool, self.viewer_pool, self)
@@ -782,11 +783,18 @@ class MainWindow(QMainWindow):
     def open_photo(self, index: QtCore.QModelIndex) -> None:
         """Open the selected row with navigation across the full filtered catalog."""
         if index.isValid():
-            browse = self.model.browse()
-            viewer = PhotoViewer([], index.row(), self.store, self.viewer_pool, self, browse=browse)
-            viewer.exec()
-            viewer.deleteLater()
-            self.refresh()
+            self.show_photo(index.row(), self.model.browse())
+
+    def open_face_photo(self, photo_id: int) -> None:
+        """Open the original directly by photo ID, including from face review."""
+        self.show_photo(0, {"ranked_ids": (photo_id,)})
+
+    def show_photo(self, position: int, browse: dict[str, object]) -> None:
+        """Open the full-resolution viewer for one position and refresh after edits."""
+        viewer = PhotoViewer([], position, self.store, self.viewer_pool, self, browse=browse)
+        viewer.exec()
+        viewer.deleteLater()
+        self.refresh()
 
     def context_menu(self, point: QtCore.QPoint) -> None:
         """Expose non-destructive actions for the current selection snapshot."""
