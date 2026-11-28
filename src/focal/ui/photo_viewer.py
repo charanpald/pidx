@@ -69,9 +69,13 @@ class PhotoViewer(QDialog):
         self.setWindowTitle("pidx · Photo viewer")
         self.resize(1100, 760)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
         toolbar = QHBoxLayout()
         self.scene = QGraphicsScene(self)
         self.canvas = Canvas(self.scene)
+        self.canvas.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.canvas.setBackgroundBrush(QtGui.QColor("#141615"))
         self.canvas.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.canvas.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.canvas.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -84,12 +88,15 @@ class PhotoViewer(QDialog):
             ("Rotate view", "rotate", self.rotate),
         ]
         for title, glyph, callback in actions:
+            if glyph == "fit":
+                toolbar.addStretch(1)
             button = QPushButton(ui_icon(glyph, self.palette()), title)
             button.clicked.connect(callback)
             toolbar.addWidget(button)
         self.favorite_button = QPushButton(ui_icon("star", self.palette()), "Favorite")
         self.favorite_button.setEnabled(False)
         self.favorite_button.clicked.connect(self.favorite)
+        toolbar.addStretch(1)
         toolbar.addWidget(self.favorite_button)
         layout.addLayout(toolbar)
         layout.addWidget(self.canvas, 1)

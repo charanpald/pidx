@@ -306,6 +306,12 @@ passed version, isolated startup and desktop-entry checks, and its SHA-256 was v
 - [x] Main toolbar limited to folder actions. Library browsing uses capture order, with import order
   in Recently Added. The dedicated Search view remains available.
 
+## Gallery visual polish
+
+- [x] Gallery headings and photo counts, with a contextual empty state and a direct folder-import action.
+- [x] Warm light and dark palettes, framed uncropped thumbnails, and visible selection and keyboard focus.
+- [x] A dark viewing canvas with separate navigation, image controls, and favorite action.
+
 ## pidx rename
 
 The display name and primary launcher are `pidx`. The distribution is `pidx-photos` and the

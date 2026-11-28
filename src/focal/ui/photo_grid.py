@@ -15,7 +15,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import QIcon, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import QListView, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from focal.core.jobs import Job
 from focal.core.search import SearchFilters
@@ -311,18 +311,43 @@ class PhotoDelegate(QStyledItemDelegate):
         option: QStyleOptionViewItem,
         index: QModelIndex | QPersistentModelIndex,
     ) -> None:
-        """Draw the thumbnail and overlay a star in the corner of favorite tiles."""
-        super().paint(painter, option, index)
-        if not index.data(FAVORITE_ROLE):
-            return
-        badge = QtCore.QRect(option.rect.right() - 26, option.rect.top() + 7, 20, 20)
+        """Paint an uncropped thumbnail, selection and focus rings, and the favorite badge."""
+        tile = option.rect.adjusted(2, 1, -2, -1)
+        palette = option.palette
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        highlight = palette.color(QPalette.ColorRole.Highlight)
+        outline = palette.color(QPalette.ColorRole.Link)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(option.palette.color(QPalette.ColorRole.Highlight))
-        painter.drawEllipse(badge)
-        painter.setPen(option.palette.color(QPalette.ColorRole.HighlightedText))
-        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "★")
+        painter.setBrush(
+            palette.color(
+                QPalette.ColorRole.AlternateBase if hovered else QPalette.ColorRole.Button
+            )
+        )
+        painter.setPen(
+            QtGui.QPen(outline, 2) if selected else palette.color(QPalette.ColorRole.Mid)
+        )
+        painter.drawRoundedRect(tile, 10, 10)
+        if focused:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QtGui.QPen(outline, 1, Qt.PenStyle.DashLine))
+            painter.drawRoundedRect(tile.adjusted(2, 2, -2, -2), 7, 7)
+
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        if isinstance(icon, QIcon) and not icon.isNull():
+            image = QtCore.QRect(QtCore.QPoint(), self.view.iconSize())
+            image.moveCenter(tile.center())
+            icon.paint(painter, image)
+
+        if index.data(FAVORITE_ROLE):
+            badge = QtCore.QRect(tile.right() - 25, tile.top() + 6, 20, 20)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(highlight)
+            painter.drawEllipse(badge)
+            painter.setPen(palette.color(QPalette.ColorRole.HighlightedText))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "★")
         painter.restore()
 
 
@@ -332,6 +357,8 @@ class PhotoGrid(QListView):
     def __init__(self, model: PhotoModel) -> None:
         """Configure virtual icon layout, stable tile sizing, and keyboard/multiple selection."""
         super().__init__()
+        self.setObjectName("photoGallery")
+        self.setMouseTracking(True)
         self.setModel(model)
         self.setItemDelegate(PhotoDelegate(self))
         self.setViewMode(QListView.ViewMode.IconMode)
@@ -344,7 +371,7 @@ class PhotoGrid(QListView):
         self.resize_thumbnails(160)
 
     def resize_thumbnails(self, size: int) -> None:
-        """Set tile dimensions with tighter vertical than horizontal padding."""
+        """Reserve horizontal gutters and compact vertical spacing around thumbnails."""
         self.setIconSize(QSize(size, size))
-        self.setGridSize(QSize(size + 24, size + 8))
+        self.setGridSize(QSize(size + 20, size + 8))
         self.scheduleDelayedItemsLayout()

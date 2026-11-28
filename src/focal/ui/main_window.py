@@ -99,15 +99,15 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         layout = QHBoxLayout(central)
-        layout.setContentsMargins(12, 12, 18, 14)
-        layout.setSpacing(18)
+        layout.setContentsMargins(12, 12, 24, 14)
+        layout.setSpacing(24)
         sidebar_panel = QWidget()
         sidebar_panel.setObjectName("librarySidebar")
-        sidebar_panel.setFixedWidth(208)
+        sidebar_panel.setFixedWidth(204)
         sidebar_layout = QVBoxLayout(sidebar_panel)
         sidebar_layout.setContentsMargins(10, 14, 10, 10)
         brand_layout = QHBoxLayout()
-        brand_layout.setContentsMargins(9, 0, 0, 8)
+        brand_layout.setContentsMargins(9, 2, 0, 14)
         brand_icon = QLabel()
         brand_icon.setPixmap(QApplication.windowIcon().pixmap(32, 32))
         brand_layout.addWidget(brand_icon)
@@ -137,7 +137,7 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(self.sidebar)
         layout.addWidget(sidebar_panel)
         content = QVBoxLayout()
-        content.setSpacing(12)
+        content.setSpacing(14)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
         self.pause_ai = QPushButton()
@@ -153,6 +153,17 @@ class MainWindow(QMainWindow):
         self.rescan.clicked.connect(self.rescan_folders)
         toolbar.addWidget(self.rescan)
         content.addLayout(toolbar)
+        self.gallery_header = QWidget()
+        heading = QVBoxLayout(self.gallery_header)
+        heading.setContentsMargins(2, 6, 2, 4)
+        heading.setSpacing(3)
+        self.gallery_title = QLabel("All Photos")
+        self.gallery_title.setObjectName("galleryTitle")
+        heading.addWidget(self.gallery_title)
+        self.count_label = QLabel("0 photos")
+        self.count_label.setObjectName("libraryCount")
+        heading.addWidget(self.count_label)
+        content.addWidget(self.gallery_header)
         self.person_back = QPushButton("People")
         self.person_back.setVisible(False)
         self.person_back.clicked.connect(self.show_people)
@@ -163,10 +174,31 @@ class MainWindow(QMainWindow):
         self.grid.activated.connect(self.open_photo)
         self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.context_menu)
-        self.empty = QLabel("Add a folder to start your library")
+        self.empty = QWidget()
         self.empty.setObjectName("libraryEmpty")
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setMargin(24)
+        empty_layout = QVBoxLayout(self.empty)
+        empty_layout.setContentsMargins(24, 24, 24, 24)
+        empty_layout.setSpacing(12)
+        empty_layout.addStretch()
+        self.empty_icon = QLabel()
+        self.empty_icon.setObjectName("libraryEmptyIcon")
+        self.empty_icon.setFixedSize(60, 60)
+        self.empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_icon, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.empty_title = QLabel("Add a folder to start your library")
+        self.empty_title.setObjectName("libraryEmptyTitle")
+        self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_title)
+        self.empty_hint = QLabel("Choose a folder or drop it here. Your originals stay in place.")
+        self.empty_hint.setObjectName("libraryEmptyHint")
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_hint.setWordWrap(True)
+        empty_layout.addWidget(self.empty_hint)
+        self.empty_add = QPushButton("Add folder")
+        self.empty_add.setObjectName("addFolder")
+        self.empty_add.clicked.connect(self.choose_folder)
+        empty_layout.addWidget(self.empty_add, alignment=Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addStretch()
         content.addWidget(self.empty, 1)
         content.addWidget(self.grid, 1)
         self.face_service = FaceService(store)
@@ -206,9 +238,6 @@ class MainWindow(QMainWindow):
         bottom = QHBoxLayout()
         self.status = QLabel("Add a folder to start. Originals stay where they are.")
         bottom.addWidget(self.status, 1)
-        self.count_label = QLabel("0 photos")
-        self.count_label.setObjectName("libraryCount")
-        bottom.addWidget(self.count_label)
         self.cancel_button = QPushButton("Cancel indexing")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_jobs)
@@ -565,16 +594,17 @@ class MainWindow(QMainWindow):
         dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
         palette = QApplication.style().standardPalette()
         for role, light, night in (
-            (QPalette.ColorRole.Window, "#f4f6fa", "#171a21"),
-            (QPalette.ColorRole.Base, "#ffffff", "#1e222c"),
-            (QPalette.ColorRole.Button, "#ffffff", "#272d39"),
-            (QPalette.ColorRole.Text, "#22293a", "#edf0f7"),
-            (QPalette.ColorRole.PlaceholderText, "#606b80", "#aab4c7"),
-            (QPalette.ColorRole.WindowText, "#22293a", "#edf0f7"),
-            (QPalette.ColorRole.ButtonText, "#22293a", "#edf0f7"),
-            (QPalette.ColorRole.Mid, "#c3cad8", "#515c72"),
-            (QPalette.ColorRole.AlternateBase, "#e9edf6", "#2b3242"),
-            (QPalette.ColorRole.Highlight, "#5146be", "#584ac6"),
+            (QPalette.ColorRole.Window, "#f6f5f1", "#171a19"),
+            (QPalette.ColorRole.Base, "#ffffff", "#1e2220"),
+            (QPalette.ColorRole.Button, "#ffffff", "#272d2a"),
+            (QPalette.ColorRole.Text, "#242b27", "#edf1eb"),
+            (QPalette.ColorRole.PlaceholderText, "#56645c", "#adbab0"),
+            (QPalette.ColorRole.WindowText, "#242b27", "#edf1eb"),
+            (QPalette.ColorRole.ButtonText, "#242b27", "#edf1eb"),
+            (QPalette.ColorRole.Mid, "#ced6cd", "#49564d"),
+            (QPalette.ColorRole.AlternateBase, "#e8eee7", "#2c3730"),
+            (QPalette.ColorRole.Link, "#256347", "#8ac8a4"),
+            (QPalette.ColorRole.Highlight, "#256347", "#316c50"),
             (QPalette.ColorRole.HighlightedText, "#ffffff", "#ffffff"),
         ):
             palette.setColor(role, QColor(night if dark else light))
@@ -584,19 +614,21 @@ class MainWindow(QMainWindow):
             QPalette.ColorRole.ButtonText,
         ):
             palette.setColor(
-                QPalette.ColorGroup.Disabled, role, QColor("#9aa4b6" if dark else "#666f82")
+                QPalette.ColorGroup.Disabled, role, QColor("#a3afa5" if dark else "#69736c")
             )
         QApplication.setPalette(palette)
         self.setStyleSheet(
             """
-            QWidget#librarySidebar { background: palette(base); border-radius: 14px; }
+            QWidget#librarySidebar, QWidget#libraryEmpty {
+                background: palette(base); border: 1px solid palette(mid); border-radius: 14px;
+            }
             QLabel#libraryBrand { font-size: 28px; font-weight: 700; }
             QListWidget#libraryNavigation {
                 background: transparent; border: 1px solid transparent;
                 border-radius: 10px; outline: 0;
             }
             QListWidget#libraryNavigation::item {
-                padding: 9px 11px; margin: 2px 0; border-radius: 8px;
+                padding: 8px 11px; margin: 2px 0; border-radius: 8px;
             }
             QListWidget#libraryNavigation::item:hover { background: palette(alternate-base); }
             QListWidget#libraryNavigation::item:selected {
@@ -619,14 +651,19 @@ class MainWindow(QMainWindow):
                 border-color: palette(highlight);
             }
             QPushButton#addFolder:focus:enabled { border-color: palette(highlighted-text); }
-            QLabel#libraryEmpty { font-size: 17px; font-weight: 600; }
-            QLabel#libraryCount { font-weight: 600; }
+            QLabel#galleryTitle { font-size: 32px; font-weight: 700; }
+            QLabel#libraryEmptyTitle { font-size: 22px; font-weight: 700; }
+            QLabel#libraryEmptyIcon { background: palette(alternate-base); border-radius: 16px; }
+            QLabel#libraryCount, QLabel#libraryEmptyHint { color: palette(placeholder-text); }
+            QListView#photoGallery { background: palette(window); }
             QListView { border: 0; }
             """
         )
         for row, glyph in enumerate(self._section_icons.values()):
             self.sidebar.item(row).setIcon(ui_icon(glyph, palette))
         self.add.setIcon(ui_icon("add", palette, accent=True))
+        self.empty_add.setIcon(self.add.icon())
+        self.empty_icon.setPixmap(ui_icon("photos", palette).pixmap(QtCore.QSize(34, 34)))
         self.rescan.setIcon(ui_icon("refresh", palette))
         self.person_back.setIcon(ui_icon("back", palette))
 
@@ -639,6 +676,7 @@ class MainWindow(QMainWindow):
         self.search_view.setVisible(False)
         self.showing_people = True
         self.people_view.setVisible(True)
+        self.gallery_header.hide()
         self.grid.setVisible(False)
         self.empty.setVisible(False)
         self.person_back.setVisible(False)
@@ -649,7 +687,9 @@ class MainWindow(QMainWindow):
         self.showing_people = False
         self.people_view.setVisible(False)
         self.grid.setVisible(True)
-        self.person_back.setText(f"People · {name}")
+        self.gallery_title.setText(name)
+        self.gallery_header.show()
+        self.person_back.setText("People")
         self.person_back.setVisible(True)
         self.model.sort_key = "capture"
         self.model.person_id = person_id
@@ -662,6 +702,7 @@ class MainWindow(QMainWindow):
             self.settings_dialog()
             return
         self.extra_section = name if name in self.extra_views else ""
+        self.gallery_header.setVisible(not self.extra_section and name not in ("People", "Search"))
         for key, view in self.extra_views.items():
             view.setVisible(key == name)
         if self.extra_section:
@@ -674,7 +715,6 @@ class MainWindow(QMainWindow):
                 self.person_back,
             ):
                 widget.setVisible(False)
-            self.count_label.setText(name)
             self.extra_views[name].reload()
             return
         if name == "Search":
@@ -684,7 +724,6 @@ class MainWindow(QMainWindow):
             self.empty.setVisible(False)
             self.person_back.setVisible(False)
             self.search_view.setVisible(True)
-            self.count_label.setText("Search")
             return
         self.showing_search = False
         self.search_view.setVisible(False)
@@ -696,6 +735,7 @@ class MainWindow(QMainWindow):
         self.grid.setVisible(True)
         self.person_back.setVisible(False)
         self.model.person_id = None
+        self.gallery_title.setText(name)
         self.model.favorites = name == "Favorites"
         self.model.sort_key = "imported" if name == "Recently Added" else "capture"
         self.refresh()
@@ -726,22 +766,26 @@ class MainWindow(QMainWindow):
         if self.extra_section:
             self.empty.setVisible(False)
             return
-        self.count_label.setText(
-            "Search"
-            if self.showing_search
-            else "People"
-            if self.showing_people
-            else f"{total:,} photos"
-        )
+        self.count_label.setText(f"{total:,} {'photo' if total == 1 else 'photos'}")
         browsing = not self.showing_people and not self.showing_search
         self.empty.setVisible(browsing and total == 0)
         self.grid.setVisible(browsing and total > 0)
-        self.empty.setText(
+        self.empty_title.setText(
             "No favorite photos yet"
             if self.model.favorites
             else "No photos for this person"
             if self.model.person_id is not None
+            else "No recently added photos"
+            if self.model.sort_key == "imported"
             else "Add a folder to start your library"
+        )
+        can_import = not self.model.favorites and self.model.person_id is None
+        self.empty_add.setVisible(can_import)
+        self.empty_hint.setVisible(self.model.person_id is None)
+        self.empty_hint.setText(
+            "Choose a folder or drop it here. Your originals stay in place."
+            if can_import
+            else "Mark a photo as a favorite to find it here."
         )
 
     def rescan_folders(self) -> None:
