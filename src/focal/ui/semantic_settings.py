@@ -40,12 +40,12 @@ class SemanticSettings(QDialog):
     def __init__(
         self,
         config: SemanticConfig,
-        manager: CheckpointManager,
+        managers: tuple[CheckpointManager, ...],
         parent: QtWidgets.QWidget | None = None,
     ) -> None:
         """Build paired-encoder and tagging preferences around an explicit checkpoint manager."""
         super().__init__(parent)
-        self.config, self.manager = config, manager
+        self.config, self.managers = config, managers
         self.jobs: set[Job] = set()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
@@ -67,15 +67,21 @@ class SemanticSettings(QDialog):
         self.enabled.setChecked(config.enabled)
         form.addRow(self.enabled)
         self.choice = QComboBox()
-        self.choice.addItems(
-            [
-                f"OpenCLIP ViT-B/32 · LAION-2B ({manager.artifact.size / 1024**2:.0f} MiB download)",
-                "Custom local checkpoint",
-            ]
-        )
-        self.choice.setCurrentIndex(
-            0 if not config.checkpoint or config.checkpoint == str(manager.path) else 1
-        )
+        for manager in managers:
+            artifact = manager.artifact
+            self.choice.addItem(f"{artifact.label} · {artifact.size / 1024**2:,.0f} MiB")
+        self.choice.addItem("Custom local checkpoint")
+        selected = 0
+        if config.checkpoint:
+            selected = next(
+                (
+                    row
+                    for row, manager in enumerate(managers)
+                    if Path(config.checkpoint) == manager.path
+                ),
+                len(managers),
+            )
+        self.choice.setCurrentIndex(selected)
         form.addRow("Model", self.choice)
         self.architecture = QComboBox()
         self.architecture.addItems(ARCHITECTURES)
@@ -88,11 +94,7 @@ class SemanticSettings(QDialog):
         row.addWidget(self.checkpoint, 1)
         row.addWidget(self.browse)
         form.addRow("Safetensors file", row)
-        self.license_link = QLabel(
-            f"Model card lists MIT and usage limitations. "
-            f'<a href="{manager.artifact.license_url}">Review model card and terms</a>. '
-            "A custom checkpoint needs its own license record."
-        )
+        self.license_link = QLabel()
         self.license_link.setOpenExternalLinks(True)
         self.license_link.setWordWrap(True)
         form.addRow(self.license_link)
@@ -140,12 +142,17 @@ class SemanticSettings(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
-        self.previous_custom = self.choice.currentIndex() == 1
+        self.previous_custom = self.selected_manager() is None
         self.custom_values = (config.architecture, config.checkpoint, config.license_note)
         self.choice.currentIndexChanged.connect(lambda _: self.selection_changed())
         self.checkpoint.textEdited.connect(lambda _: self.ack.setChecked(False))
         self.ack.toggled.connect(self.update_controls)
         self.selection_changed(initial=True)
+
+    def selected_manager(self) -> CheckpointManager | None:
+        """Return the selected downloadable preset, or None for a custom local file."""
+        row = self.choice.currentIndex()
+        return self.managers[row] if 0 <= row < len(self.managers) else None
 
     def selection_changed(self, initial: bool = False) -> None:
         """Invalidate stale installation results when the selected model changes."""
@@ -159,7 +166,8 @@ class SemanticSettings(QDialog):
         generation = self.generation
         for job in self.jobs:
             job.cancel.set()
-        custom = self.choice.currentIndex() == 1
+        manager = self.selected_manager()
+        custom = manager is None
         self.previous_custom = custom
         if not initial:
             self.ack.setChecked(False)
@@ -169,16 +177,19 @@ class SemanticSettings(QDialog):
         self.license_note.setReadOnly(not custom)
         self.download_button.setVisible(not custom)
         self.cancel_button.setVisible(not custom)
-        if not custom:
-            self.architecture.setCurrentText(self.manager.artifact.architecture)
-            self.license_note.setText(
-                "MIT; LAION OpenCLIP model card: " + self.manager.artifact.license_url
+        if manager is not None:
+            artifact = manager.artifact
+            self.architecture.setCurrentText(artifact.architecture)
+            self.license_link.setText(
+                f"Model card lists MIT and usage limitations. "
+                f'<a href="{artifact.license_url}">Review model card and terms</a>.'
             )
+            self.license_note.setText("MIT; LAION OpenCLIP model card: " + artifact.license_url)
             self.checkpoint.clear()
             self.status.setText("Checking local checkpoint…")
-            job = Job(lambda cancel, progress: self.manager.inspect(cancel))
+            job = Job(lambda cancel, progress: manager.inspect(cancel))
 
-            def ready(path: Path) -> None:
+            def ready(path: Path | None) -> None:
                 """Apply a completed worker result only to the current view generation."""
                 if generation != self.generation or self.closing:
                     return
@@ -192,6 +203,7 @@ class SemanticSettings(QDialog):
             job.signals.result.connect(ready)
             self.track(job)
         else:
+            self.license_link.setText("Record the license and source for your local checkpoint.")
             architecture, checkpoint, license_note = self.custom_values
             self.architecture.setCurrentText(architecture)
             self.checkpoint.setText(checkpoint)
@@ -234,7 +246,12 @@ class SemanticSettings(QDialog):
         self.choice.setEnabled(self.download_job is None and not self.closing)
         self.ack.setEnabled(self.download_job is None and not self.closing)
         self.enabled.setEnabled(self.download_job is None and not self.closing)
-        self.download_button.setEnabled(not busy and self.ack.isChecked() and not self.closing)
+        self.download_button.setEnabled(
+            self.selected_manager() is not None
+            and not busy
+            and self.ack.isChecked()
+            and not self.closing
+        )
         self.cancel_button.setEnabled(self.download_job is not None and not self.closing)
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(
             not busy and not self.closing
@@ -251,13 +268,14 @@ class SemanticSettings(QDialog):
 
     def download(self) -> None:
         """Start an explicitly acknowledged model installation in a worker."""
-        if self.jobs or not self.ack.isChecked() or self.choice.currentIndex() != 0:
+        manager = self.selected_manager()
+        if self.jobs or not self.ack.isChecked() or manager is None:
             return
 
         def execute(cancel: threading.Event, progress: Callable[[str], None]) -> Path | None:
             """Perform the requested cancellable operation in a background worker."""
             try:
-                return self.manager.install(cancel, job.signals.detail.emit, license_accepted=True)
+                return manager.install(cancel, job.signals.detail.emit, license_accepted=True)
             except CancelledError:
                 return None
 
@@ -265,12 +283,12 @@ class SemanticSettings(QDialog):
         self.download_job = job
         job.signals.detail.connect(self.report)
 
-        def ready(path: Path) -> None:
+        def ready(path: Path | None) -> None:
             """Apply a completed worker result only to the current view generation."""
             if path is not None and not self.closing:
                 self.checkpoint.setText(str(path))
                 self.enabled.setChecked(True)
-                self.status.setText("Installed and verified. Save, then Index library.")
+                self.status.setText("Installed and verified. Save to use this model.")
 
         job.signals.result.connect(ready)
         self.track(job)

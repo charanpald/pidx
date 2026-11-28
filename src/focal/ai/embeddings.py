@@ -13,6 +13,7 @@ from typing import Protocol
 from PIL import Image
 
 from focal.ai.clustering import normalize
+from focal.ai.model_catalog import CLIP_CHECKPOINTS
 from focal.database.store import Setting, Store
 
 ARCHITECTURES = ("ViT-B-32", "ViT-B-16", "ViT-L-14")
@@ -97,6 +98,7 @@ class SemanticConfig:
                     self.tag_threshold,
                     self.max_tags,
                     "a photo of {}",
+                    "current-model-tag-cache-v2",
                 ]
             ).encode()
         ).hexdigest()
@@ -154,6 +156,18 @@ class OpenCLIPProvider:
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
+        checkpoint_digest = digest.hexdigest()
+        preset = next(
+            (
+                artifact
+                for artifact in CLIP_CHECKPOINTS
+                if artifact.architecture == config.architecture
+                and artifact.sha256 == checkpoint_digest
+            ),
+            None,
+        )
+        image_mean = preset.image_mean if preset else None
+        image_std = preset.image_std if preset else None
         # Native ViT configs and bundled BPE tokenizer only. No hf-hub/timm pretrained initializers.
         self.model, _, self.preprocess = open_clip.create_model_and_transforms(
             config.architecture,
@@ -162,6 +176,8 @@ class OpenCLIPProvider:
             pretrained_image=False,
             pretrained_text=False,
             device="cpu",
+            image_mean=image_mean,
+            image_std=image_std,
         )
         self.model.load_state_dict(load_file(str(path), device="cpu"), strict=True, assign=True)
         self.model.eval().to(device)
@@ -171,19 +187,15 @@ class OpenCLIPProvider:
             raise OSError("Checkpoint changed while loading; retry with a stable local file")
         self.device = device
         self.torch = torch
-        self.model_id = (
-            "openclip:"
-            + hashlib.sha256(
-                json.dumps(
-                    [
-                        "focal-clip-v1",
-                        config.architecture,
-                        digest.hexdigest(),
-                        importlib.metadata.version("open_clip_torch"),
-                    ]
-                ).encode()
-            ).hexdigest()
-        )
+        identity: list[object] = [
+            "focal-clip-v1",
+            config.architecture,
+            checkpoint_digest,
+            importlib.metadata.version("open_clip_torch"),
+        ]
+        if image_mean is not None or image_std is not None:
+            identity.append((image_mean, image_std))
+        self.model_id = "openclip:" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
     def encode_image(self, image: Image.Image) -> tuple[float, ...]:
         """Encode the synthetic image into a deterministic test embedding."""

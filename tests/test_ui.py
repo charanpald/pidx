@@ -53,14 +53,26 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     qtbot.addWidget(viewer)
     viewer.show()
     qtbot.waitUntil(lambda: len(viewer.scene.items()) == 1)
-    viewer.rotate()
-    viewer.favorite()
+    buttons = viewer.findChildren(QtWidgets.QPushButton)
+    buttons[-2].click()
+    viewer.favorite_button.click()
     qtbot.waitUntil(lambda: bool(store.page(favorites=True)))
+    qtbot.waitUntil(lambda: not viewer.jobs)
 
     # Assert
     assert viewer.canvas.transform().m11() == pytest.approx(0, abs=1e-10)
     assert viewer.canvas.transform().m12() > 0
+    assert [button.text() for button in buttons] == [
+        "Previous",
+        "Next",
+        "Fit",
+        "1:1",
+        "Rotate view",
+        "Favorite",
+    ]
     assert len(store.page(favorites=True)) == 1
+    assert not viewer.findChildren(QtWidgets.QLabel)
+    assert not viewer.findChildren(QtWidgets.QTabWidget)
 
     # Cleanup
     viewer.close()
@@ -256,7 +268,6 @@ def test_viewer_navigates_beyond_first_page(qtbot: QtBot, tmp_path: Path) -> Non
 
     # Assert
     assert viewer.position == 200
-    assert "201 of 202" in viewer.label.text()
 
     # Act / Assert
     viewer.navigate(2)

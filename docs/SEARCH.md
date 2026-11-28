@@ -21,18 +21,20 @@ available with lower throughput. Missing semantic dependencies disable model ind
 filters and user organization continue to work. CUDA needs an appropriately installed GPU PyTorch
 runtime; CPU is the default and CUDA has not been validated in this session.
 
-1. Open **Search → Search & tag settings**.
-2. Select **OpenCLIP ViT-B/32 · LAION-2B**, review its linked model card and acknowledge its terms.
-3. Click **Download & use** (about 577 MiB), then **Save**.
-4. Choose **Index library** to compute image embeddings and suggested tags.
-5. Enter concepts such as `dogs playing on a beach`, `sunset over mountains` or `red cars` and search.
+1. Open **Search → Search & tag settings** and select a model.
+2. Review that model's linked card and acknowledge its terms.
+3. Click **Download & use**, then **Save**. Tags and image embeddings index in the background.
 
-The default checkpoint comes from the [official LAION model repository](https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K).
-Its card declares MIT and separately documents research intent, deployment cautions, limitations and
-English-language evaluation. Review those statements; a code license is not an accuracy guarantee.
-The downloader pins repository revision `1a25a446712ba5ee05982a381eed697ef9b435cf`, size 605143316 bytes,
-and SHA-256 `ac4f8c4b88af6d963118cbf40ad93176d092abbedfcb752601ae1866352656e6`, verified from official
-repository metadata on 2026-11-21. No pretrained checkpoint was downloaded during development.
+| OpenCLIP preset | Download | Intended trade-off |
+| --- | ---: | --- |
+| [ViT-B/16 · Balanced](https://huggingface.co/laion/CLIP-ViT-B-16-laion2B-s34B-b88K) | 571 MiB | Default for new setups. A finer image patch grid than ViT-B/32 while keeping a similar checkpoint size. |
+| [ViT-B/32 · Fast](https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K) | 577 MiB | Lower compute cost. Existing setups and installations keep this preset if already selected. |
+| [ViT-L/14 · Higher accuracy](https://huggingface.co/laion/CLIP-ViT-L-14-laion2B-s32B-b82K) | 1,631 MiB | Stronger published zero-shot ImageNet result, with higher compute and memory requirements. |
+
+All three are LAION-2B checkpoints and their cards declare MIT and describe usage limitations.
+These models suggest labels for the whole image. Results depend on the vocabulary, threshold,
+and photos. The published ImageNet results do not measure the accuracy of custom tag vocabularies.
+The downloader pins each official repository revision, size and SHA-256.
 
 Downloading happens only after the explicit button click. The request contacts Hugging Face and its
 asset servers for public weights; it does not send photos, metadata, embeddings or query text. Partial
@@ -49,7 +51,10 @@ not supported by this adapter. Pickle-based `.pt`/`.bin` checkpoints are not acc
 Image and text inference always load explicit local weights with automatic weight initialization
 sources disabled. The same model/checkpoint supplies both encoders. Model fingerprints include the
 checkpoint SHA-256, architecture, OpenCLIP version and pidx preprocessing version; incompatible
-spaces are never mixed. The provider is loaded once and reused in a single worker. No inference runs
+spaces are never mixed. The ViT-L/14 preset uses the normalization from its model card repository.
+Changing models refreshes unreviewed tags while preserving manual tags and accepted/rejected
+decisions. Returning to a prior preset can reuse its cached image embeddings. The provider is
+loaded once and reused in a single worker. No inference runs
 on the GUI thread.
 
 ## Combine concepts and structured filters
@@ -76,17 +81,13 @@ that a concept appears in an image. Structured filters remain authoritative even
 image is excluded. The viewer preserves result order across paginated navigation. Run Search again to
 refresh the ranking after indexing or changing concepts/filters.
 
-## Review tags and organize photos
+## Tag suggestions
 
-Open any photo, then select the viewer's **Tags & albums** tab.
-
-- AI tags appear as **AI · suggested** with a cosine relevance estimate. **Accept** makes them usable
-  by tag filters. **Remove** records a rejection so reprocessing does not suggest them again.
-- **Add tag** creates an accepted **Manual** tag. AI processing never overwrites manual tags.
-- Accepted AI tags and rejected tags survive vocabulary/model changes. **Show removed tags** allows
-  explicit restoration using Accept, or use Add tag to create a manual override.
-- **Add to album…** assigns the photo to an existing or new album by name. **Remove membership**
-  removes only catalog membership. Originals never move. A full album-management sidebar is Phase 4.
+Open **Autotags** in the sidebar to browse groups such as Dog and Cat. A group appears when it
+matches at least six visible photos. The groups use local OpenCLIP suggestions and accepted AI
+tags. Rejected tags, manual tags, stale suggestions, missing photos and photos in Trash are excluded.
+Opening a photo lets you navigate within that group. Suggestions remain estimates, and browsing
+them does not accept tags or change the accepted-tag search filter.
 
 Search settings provide the auto-tagging checkbox, comma/newline-separated vocabulary, cosine
 threshold (default 0.28) and maximum suggestions per photo (default 5). Suggestions compare image
@@ -106,7 +107,10 @@ protected backups. Embeddings can reveal information about photo contents and ar
 Indexing commits one photo at a time, verifies source checksums/stat snapshots, repairs missing/corrupt
 embedding assets and skips unchanged images. Cancellation stops between operations; a running model
 load or inference has to finish. Completed work is reusable after restarting. Failed photos retry on
-Index library. Enabled semantic indexing also runs after folder scans.
+Index library. Enabled semantic indexing runs in the background on startup, after saving Search & tag settings,
+and after successful folder scans. **Pause AI indexing** in the main toolbar pauses both face and
+object indexing after the current inference and remembers your choice across restarts. Choose
+**Resume AI indexing** to pick up from completed work.
 
 The persistent FAISS `IndexIDMap2(IndexFlatIP)` stores unit-normalized float32 vectors and photo IDs.
 A JSONL representation supports recovery and the no-FAISS fallback. Generation manifests pin model ID,

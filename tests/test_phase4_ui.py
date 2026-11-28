@@ -394,8 +394,8 @@ def test_batch_selection_resolves_unloaded_pages(qtbot: QtBot, tmp_path: Path) -
     pool.waitForDone()
 
 
-def test_viewer_rating_and_comparison_fit_and_close(qtbot: QtBot, tmp_path: Path) -> None:
-    """Verify viewer rating and comparison fit and close."""
+def test_comparison_fit_and_close(qtbot: QtBot, tmp_path: Path) -> None:
+    """Verify comparison regenerates evicted thumbnails and resizes its previews."""
 
     # Arrange
     root, cache = tmp_path / "photos", tmp_path / "cache"
@@ -404,21 +404,8 @@ def test_viewer_rating_and_comparison_fit_and_close(qtbot: QtBot, tmp_path: Path
     scan(store, root, cache, threading.Event())
     pool = QThreadPool()
     photos = store.page()
-    viewer = PhotoViewer(photos, 0, store, pool)
-    qtbot.addWidget(viewer)
-    viewer.show()
-    qtbot.waitUntil(lambda: viewer.current is not None and not viewer.jobs)
 
     # Act
-    viewer.rating.setValue(4)
-    qtbot.waitUntil(lambda: not viewer.jobs)
-
-    # Assert
-    assert store.page(sort="rating")[0].rating == 4
-
-    # Act
-    viewer.reject()
-    qtbot.waitUntil(lambda: not viewer.isVisible())
     # Cached files may have been evicted; comparison regenerates them in workers.
     Path(photos[0].thumbnail).unlink()
     compare = ComparePhotos(photos, pool)

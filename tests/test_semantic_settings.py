@@ -14,7 +14,7 @@ from pytestqt.qtbot import QtBot
 from test_model_catalog import Response
 
 from focal.ai.embeddings import SemanticConfig
-from focal.ai.model_catalog import CLIP_CHECKPOINT, CheckpointManager
+from focal.ai.model_catalog import CLIP_CHECKPOINT, CLIP_CHECKPOINTS, CheckpointManager
 from focal.ui.semantic_settings import SemanticSettings
 
 
@@ -112,7 +112,7 @@ def test_semantic_settings_download_config_and_vocabulary(
 
     # Arrange
     manager, calls = checkpoint_manager
-    dialog = SemanticSettings(SemanticConfig(), manager)
+    dialog = SemanticSettings(SemanticConfig(), (manager,))
     qtbot.addWidget(dialog)
     dialog.show()
 
@@ -146,7 +146,7 @@ def test_semantic_settings_download_config_and_vocabulary(
     assert dialog.config.tag_threshold == 0.4
 
     # Arrange
-    reopened = SemanticSettings(dialog.config, manager)
+    reopened = SemanticSettings(dialog.config, (manager,))
     qtbot.addWidget(reopened)
 
     # Act
@@ -158,3 +158,69 @@ def test_semantic_settings_download_config_and_vocabulary(
 
     # Cleanup
     reopened.reject()
+
+
+def test_presets_keep_separate_licenses_and_installations(
+    qtbot: QtBot, checkpoint_manager: tuple[CheckpointManager, list[bool]]
+) -> None:
+    """Select and install an alternate preset while keeping the legacy model identifiable."""
+    # Arrange
+    legacy, calls = checkpoint_manager
+    managers = tuple(
+        CheckpointManager(
+            legacy.root,
+            replace(artifact, size=legacy.artifact.size, sha256=legacy.artifact.sha256),
+            legacy.opener,
+        )
+        for artifact in CLIP_CHECKPOINTS
+    )
+    dialog = SemanticSettings(SemanticConfig(), managers)
+    qtbot.addWidget(dialog)
+
+    # Act
+    qtbot.waitUntil(lambda: not dialog.jobs)
+    default_model = dialog.selected_manager()
+    dialog.ack.setChecked(True)
+    dialog.choice.setCurrentIndex(2)
+    qtbot.waitUntil(lambda: not dialog.jobs)
+
+    # Assert
+    assert default_model is managers[0]
+    assert dialog.choice.count() == 4
+    assert dialog.architecture.currentText() == "ViT-L-14"
+    assert managers[2].artifact.license_url in dialog.license_link.text()
+    assert not dialog.ack.isChecked()
+    assert not calls
+
+    # Act
+    dialog.ack.setChecked(True)
+    dialog.download_button.click()
+    qtbot.waitUntil(lambda: not dialog.jobs)
+    dialog.accept()
+
+    # Assert
+    assert len(calls) == 1
+    assert dialog.config.checkpoint == str(managers[2].path)
+    assert managers[2].path.is_file()
+    assert not managers[0].path.exists()
+    assert not managers[1].path.exists()
+
+    # Arrange
+    config = replace(SemanticConfig(), checkpoint=str(legacy.path), license_accepted=True)
+    legacy_dialog = SemanticSettings(config, managers)
+    qtbot.addWidget(legacy_dialog)
+
+    # Act
+    qtbot.waitUntil(lambda: not legacy_dialog.jobs)
+    selected_model = legacy_dialog.selected_manager()
+    legacy_dialog.choice.setCurrentIndex(3)
+
+    # Assert
+    assert selected_model is managers[1]
+    assert legacy_dialog.selected_manager() is None
+    assert not legacy_dialog.checkpoint.isReadOnly()
+    assert not legacy_dialog.ack.isChecked()
+    assert len(calls) == 1
+
+    # Cleanup
+    legacy_dialog.reject()

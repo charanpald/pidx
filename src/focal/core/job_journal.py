@@ -75,6 +75,20 @@ class JobJournal:
                 )
             )
 
+    def queued_ai(self) -> list[BackgroundJob]:
+        """Read deferred face and semantic work without altering any running jobs."""
+        with self.store.session() as session:
+            return list(
+                session.scalars(
+                    select(BackgroundJob)
+                    .where(
+                        BackgroundJob.state == "queued",
+                        BackgroundJob.kind.in_(("faces", "semantic_index", "semantic_rebuild")),
+                    )
+                    .order_by(BackgroundJob.updated)
+                )
+            )
+
     def retry(self, job_id: str) -> BackgroundJob:
         """Make a failed or cancelled local operation eligible for an explicit retry."""
         with self.store.session.begin() as session:

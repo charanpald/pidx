@@ -40,7 +40,9 @@ from focal.core.settings import AppConfig
 from focal.core.thumbnails import ensure_cache
 from focal.database.store import BackgroundJob, Store
 from focal.services.library import LibraryService
+from focal.services.tags import TagService
 from focal.ui.accessibility import label_controls, shortcut_text
+from focal.ui.autotags_view import AutotagsView
 from focal.ui.collections_view import CollectionsView
 from focal.ui.icons import ui_icon
 from focal.ui.people_view import PeopleView
@@ -86,6 +88,11 @@ class MainWindow(QMainWindow):
         self.showing_search = False
         # Retain pre-rebrand preference keys so theme and thumbnail choices survive.
         self.settings = QSettings("focal", "focal")
+        self.ai_paused = self.settings.value("ai_index_paused", False, type=bool) is True
+        self.ai_recovering = True
+        self.ai_startup_ready = False
+        self.ai_scan_pending = False
+        self.ai_resume_generation = 0
         self.setWindowTitle("pidx · Your photos, at home")
         self.resize(1240, 820)
         self.setAcceptDrops(True)
@@ -122,6 +129,7 @@ class MainWindow(QMainWindow):
             "Recently Added": "recent",
             "Duplicates": "copies",
             "Trash": "trash",
+            "Autotags": "tags",
             "Settings": "settings",
         }
         for name in self._section_icons:
@@ -132,6 +140,10 @@ class MainWindow(QMainWindow):
         content.setSpacing(12)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
+        self.pause_ai = QPushButton()
+        self.pause_ai.setToolTip("Pause or resume background face and object indexing")
+        self.pause_ai.clicked.connect(self.toggle_ai_indexing)
+        toolbar.addWidget(self.pause_ai)
         toolbar.addStretch()
         self.add = QPushButton("Add folder")
         self.add.setObjectName("addFolder")
@@ -166,6 +178,7 @@ class MainWindow(QMainWindow):
         content.addWidget(self.people_view, 1)
         self.search_view = SearchView(SemanticService(store), self.pool, self.viewer_pool, self)
         self.search_view.setVisible(False)
+        self.apply_ai_pause()
         content.addWidget(self.search_view, 1)
         self.collections = {
             name: CollectionsView(name, store, self.pool, self.viewer_pool, self)
@@ -173,10 +186,13 @@ class MainWindow(QMainWindow):
         }
         self.places_view = PlacesView(store, self.pool, self.viewer_pool, self)
         self.timeline_view = TimelineView(store, self.pool, self.viewer_pool, self)
-        self.extra_views: dict[str, CollectionsView | PlacesView | TimelineView] = {
+        self.autotags_view = AutotagsView(TagService(store), self.pool, self.viewer_pool, self)
+        self.search_view.tagsChanged.connect(self.refresh_autotags)
+        self.extra_views: dict[str, CollectionsView | PlacesView | TimelineView | AutotagsView] = {
             **self.collections,
             "Places": self.places_view,
             "Timeline": self.timeline_view,
+            "Autotags": self.autotags_view,
         }
         for view in self.extra_views.values():
             view.setVisible(False)
@@ -205,6 +221,7 @@ class MainWindow(QMainWindow):
             self.grid,
             self.search_view.grid,
             self.places_view.grid,
+            self.autotags_view.grid,
             *(view.grid for view in self.collections.values()),
         ]:
             grid.resize_thumbnails(slider.value())
@@ -266,7 +283,7 @@ class MainWindow(QMainWindow):
         self.monitor.changed.connect(lambda folder: self.import_folder(Path(folder)))
         self.apply_config(self.config)
         startup = Job(lambda cancel, progress: self.journal.recover())
-        startup.signals.result.connect(self.recover_jobs)
+        startup.signals.result.connect(self.recover_startup_jobs)
         self.run_task(startup)
         self.cache_timer = QTimer(self)
         self.cache_timer.setInterval(60000)
@@ -310,19 +327,103 @@ class MainWindow(QMainWindow):
         job.signals.result.connect(ready)
         self.run_task(job)
 
-    def recover_jobs(self, rows: list[BackgroundJob]) -> None:
-        """Resume queued local work using currently enabled compatible providers."""
-        if self.closing or self.maintenance_mode:
+    def apply_ai_pause(self) -> None:
+        """Reflect the persistent pause setting in both indexing workers and the toolbar."""
+        self.people_view.set_index_paused(self.ai_paused)
+        self.search_view.set_index_paused(self.ai_paused)
+        self.pause_ai.setText("Resume AI indexing" if self.ai_paused else "Pause AI indexing")
+
+    def toggle_ai_indexing(self) -> None:
+        """Persist a user pause or resume both indexers from committed catalog work."""
+        self.ai_paused = not self.ai_paused
+        self.settings.setValue("ai_index_paused", self.ai_paused)
+        self.ai_resume_generation += 1
+        self.apply_ai_pause()
+        if not self.ai_paused:
+            self.ai_recovering = True
+            self.resume_ai_indexing(self.ai_resume_generation)
+
+    def resume_ai_indexing(self, generation: int) -> None:
+        """Wait for paused jobs to release workers before reading their durable queue."""
+        if generation != self.ai_resume_generation or self.closing or self.ai_paused:
             return
+        if (
+            not self.ai_startup_ready
+            or self.people_view.running
+            or self.search_view.index_job
+            or self.maintenance_mode
+        ):
+            QTimer.singleShot(100, lambda: self.resume_ai_indexing(generation))
+            return
+        job = Job(lambda cancel, progress: self.journal.queued_ai())
+
+        def ready(rows: list[BackgroundJob]) -> None:
+            """Start deferred work only for the current resume request."""
+            if generation == self.ai_resume_generation and not self.ai_paused:
+                self.recover_jobs(rows, frozenset({"faces", "semantic_index"}), generation)
+
+        job.signals.result.connect(ready)
+        self.run_task(job)
+
+    def request_ai_index(self) -> None:
+        """Queue incremental inference after a successful scan when background work is enabled."""
+        if self.ai_paused:
+            return
+        if self.ai_recovering:
+            self.ai_scan_pending = True
+            return
+        self.people_view.start_index()
+        self.search_view.request_index()
+
+    def recover_startup_jobs(self, rows: list[BackgroundJob]) -> None:
+        """Recover durable local work before starting any missing index passes."""
+        self.ai_startup_ready = True
+        self.recover_jobs(rows, frozenset({"faces", "semantic_index"}))
+
+    def recover_jobs(
+        self,
+        rows: list[BackgroundJob],
+        automatic: frozenset[str] | None = None,
+        generation: int | None = None,
+    ) -> None:
+        """Dispatch recovered work in order, deferring AI work while paused."""
+        if self.closing or (generation is not None and generation != self.ai_resume_generation):
+            return
+        if self.maintenance_mode:
+            QTimer.singleShot(100, lambda: self.recover_jobs(rows, automatic, generation))
+            return
+        if generation is None and automatic is not None and self.ai_resume_generation:
+            # A newer resume request owns AI recovery; still recover scans and duplicate work.
+            automatic = None
+            rows = [
+                row
+                for row in rows
+                if row.kind not in {"faces", "semantic_index", "semantic_rebuild"}
+            ]
+        while (
+            rows
+            and self.ai_paused
+            and rows[0].kind in {"faces", "semantic_index", "semantic_rebuild"}
+        ):
+            rows = rows[1:]
         if (
             self.people_view.jobs
             or self.search_view.jobs
+            or not self.people_view.loaded_config
             or not self.search_view.loaded_config
             or self.collections["Duplicates"].running
         ):
-            QTimer.singleShot(100, lambda: self.recover_jobs(rows))
+            QTimer.singleShot(100, lambda: self.recover_jobs(rows, automatic, generation))
             return
         if not rows:
+            if automatic is not None:
+                self.ai_recovering = False
+                if not self.ai_paused:
+                    if self.ai_scan_pending or "faces" in automatic:
+                        self.people_view.start_index()
+                    if self.ai_scan_pending or "semantic_index" in automatic:
+                        self.search_view.request_index()
+                self.ai_scan_pending = False
             return
         row = rows[0]
         payload = json.loads(row.payload)
@@ -335,7 +436,10 @@ class MainWindow(QMainWindow):
             and self.people_view.config.enabled
             and not self.people_view.dependencies_missing
         ):
-            self.people_view.start_index(payload.get("regroup", False))
+            regroup = payload.get("regroup", False)
+            self.people_view.start_index(regroup)
+            if not regroup and automatic is not None:
+                automatic = automatic - {"faces"}
         elif (
             row.kind.startswith("semantic")
             and self.search_view.config.enabled
@@ -345,6 +449,8 @@ class MainWindow(QMainWindow):
                 self.search_view.rebuild()
             else:
                 self.search_view.request_index()
+                if automatic is not None:
+                    automatic = automatic - {"semantic_index"}
         else:
 
             def cancel_unavailable(
@@ -359,7 +465,7 @@ class MainWindow(QMainWindow):
 
             job = Job(cancel_unavailable)
             self.run_task(job)
-        QTimer.singleShot(100, lambda: self.recover_jobs(rows[1:]))
+        QTimer.singleShot(100, lambda: self.recover_jobs(rows[1:], automatic, generation))
 
     def set_maintenance(self, active: bool) -> None:
         """Suspend monitoring while a verified catalog restore is being staged."""
@@ -438,6 +544,11 @@ class MainWindow(QMainWindow):
         if self.extra_section:
             self.extra_views[self.extra_section].reload()
         self.search_view.model.refresh()
+
+    def refresh_autotags(self) -> None:
+        """Refresh the open automatic-tag view after semantic indexing commits changes."""
+        if self.extra_section == "Autotags" and not self.closing and not self.maintenance_mode:
+            self.autotags_view.reload()
 
     def trim_cache(self) -> None:
         """Queue bounded managed-thumbnail eviction after checking for existing maintenance work."""
@@ -741,12 +852,10 @@ class MainWindow(QMainWindow):
                 if key in self.pending_folders:
                     self.pending_folders.discard(key)
                     self.import_folder(folder)
+                if successful:
+                    self.request_ai_index()
                 if not self.jobs:
                     self.progress.setVisible(False)
-                    if successful:
-                        if self.people_view.config.enabled:
-                            self.people_view.start_index()
-                        self.search_view.request_index()
                     self.trim_cache()
                     self.configure_monitor()
                 self.library_changed()

@@ -99,6 +99,8 @@ class PeopleView(QWidget):
         self.jobs: set[Job] = set()
         self.mutations: set[Job] = set()
         self.running: Job | None = None
+        self.index_paused = False
+        self.pending_index = False
         self.provider: FaceProvider | None = None
         self.provider_config: FaceConfig | None = None
         self.config = FaceConfig()
@@ -217,12 +219,12 @@ class PeopleView(QWidget):
         job.signals.result.connect(loaded)
         self.submit(job)
 
-    def submit(self, job: Job, mutation: bool = False) -> None:
+    def submit(self, job: Job, mutation: bool = False, background: bool = False) -> None:
         """Serialize face jobs and retain mutation state until completion."""
         self.jobs.add(job)
         if mutation:
             self.mutations.add(job)
-        job.signals.error.connect(self.error)
+        job.signals.error.connect(self.index_error if background else self.error)
 
         def finished() -> None:
             """Release completed worker state and update the available controls."""
@@ -240,6 +242,17 @@ class PeopleView(QWidget):
             "Operation failed. Your original photos and saved corrections are retained."
         )
         QMessageBox.warning(self, "Face recognition", message)
+
+    def index_error(self, message: str) -> None:
+        """Keep background face failures visible in People without interrupting browsing."""
+        self.status.setText("Face indexing failed. " + message.strip().splitlines()[-1])
+
+    def set_index_paused(self, paused: bool) -> None:
+        """Stop in-progress inference at its next checkpoint and gate new face work."""
+        self.index_paused = paused
+        if paused:
+            self.cancel(resume=True)
+        self.update_actions()
 
     def config_ready(self, config: FaceConfig) -> None:
         """Apply face preferences and label unavailable optional inference dependencies."""
@@ -281,13 +294,22 @@ class PeopleView(QWidget):
             self.provider_config = None
             self.config_ready(config)
             self.changed.emit()
+            self.start_index()
 
         job.signals.result.connect(ready)
         self.submit(job, mutation=True)
 
     def start_index(self, regroup: bool = False) -> None:
         """Run enabled local inference or regrouping through the durable serialized face worker."""
-        if self.running or not self.config.enabled or (self.dependencies_missing and not regroup):
+        if (
+            self.index_paused
+            or not self.config.enabled
+            or (self.dependencies_missing and not regroup)
+        ):
+            return
+        if self.running is not None:
+            if not regroup:
+                self.pending_index = True
             return
         config = self.config
 
@@ -323,7 +345,9 @@ class PeopleView(QWidget):
         job.signals.progress.connect(self.status.setText)
         job.signals.result.connect(
             lambda result: self.status.setText(
-                "Cancelled before face processing started."
+                "Face indexing paused; completed work is saved."
+                if job.cancel.is_set() and job.cancel.resume_on_restart
+                else "Cancelled before face processing started."
                 if result is None
                 else f"{'Cancelled' if job.cancel.is_set() else 'Complete'}: {result[0]} photos indexed, "
                 f"{result[1]} errors, {result[2]} faces grouped. Review suggested matches."
@@ -336,12 +360,16 @@ class PeopleView(QWidget):
             self.update_actions()
             self.reload()
             self.changed.emit()
+            if self.pending_index:
+                self.pending_index = False
+                self.start_index()
 
         job.signals.finished.connect(finished)
-        self.submit(job, mutation=True)
+        self.submit(job, mutation=True, background=True)
 
     def cancel(self, resume: bool = False) -> None:
         """Request cancellation after the current non-interruptible operation."""
+        self.pending_index = False
         if self.running:
             if not self.running.cancel.is_set():
                 self.running.cancel.resume_on_restart = resume
@@ -356,9 +384,12 @@ class PeopleView(QWidget):
             self.loaded_config
             and self.config.enabled
             and not busy
+            and not self.index_paused
             and not self.dependencies_missing
         )
-        self.regroup_button.setEnabled(self.loaded_config and self.config.enabled and not busy)
+        self.regroup_button.setEnabled(
+            self.loaded_config and self.config.enabled and not busy and not self.index_paused
+        )
         self.cancel_button.setEnabled(self.running is not None)
         for button in self.person_actions:
             button.setEnabled(self.selected is not None and not busy)

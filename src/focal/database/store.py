@@ -26,7 +26,7 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, aliased, mapped_column, sessionmaker
-from sqlalchemy.sql.elements import UnaryExpression
+from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
 from sqlalchemy.sql.selectable import Exists
 
 from focal.core.search import SearchFilters
@@ -62,6 +62,11 @@ class Photo(Base):
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     metadata_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+
+def visible_photo() -> ColumnElement[bool]:
+    """Exclude missing originals and photos in catalog Trash from normal browsing."""
+    return Photo.missing.is_(False) & Photo.trashed.is_(False)
 
 
 class Folder(Base):
@@ -164,6 +169,14 @@ class PhotoTag(Base):
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     model_id: Mapped[str] = mapped_column(String, default="")
     source_checksum: Mapped[str] = mapped_column(String, default="")
+
+
+def current_autotag() -> ColumnElement[bool]:
+    """Match accepted AI tags and unreviewed suggestions for the current photo checksum."""
+    return (PhotoTag.source == "ai") & (
+        (PhotoTag.status == "accepted")
+        | ((PhotoTag.status == "suggested") & (PhotoTag.source_checksum == Photo.checksum))
+    )
 
 
 class Album(Base):
@@ -357,7 +370,7 @@ class Store:
         if filters is not None and filters.in_trash:
             statement = statement.where(Photo.trashed.is_(True))
         else:
-            statement = statement.where(Photo.missing.is_(False), Photo.trashed.is_(False))
+            statement = statement.where(visible_photo())
         if filters is None:
             return statement
         filters.validate()
@@ -442,6 +455,16 @@ class Store:
                     PhotoTag.photo_id == Photo.id,
                     PhotoTag.status == "accepted",
                     Tag.key == name.strip().casefold(),
+                )
+                .exists()
+            )
+        if filters.autotag_id is not None:
+            statement = statement.where(
+                select(PhotoTag.photo_id)
+                .where(
+                    PhotoTag.photo_id == Photo.id,
+                    PhotoTag.tag_id == filters.autotag_id,
+                    current_autotag(),
                 )
                 .exists()
             )

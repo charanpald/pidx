@@ -33,7 +33,7 @@ metadata checked on 2026-11-21; download bytes differ from the unpacked model si
 1. Select a preset and review the displayed weight-license terms.
 2. Acknowledge that your intended use is permitted, then click **Download & use**.
 3. Wait for verification/installation, then click **Save**. Face recognition is enabled by the use action.
-4. Choose **Find faces**. New imports/rescans also trigger indexing while recognition is enabled.
+4. Face indexing starts automatically after saving, on startup and after successful imports or rescans.
 
 Downloads occur only after the explicit button click. They contact GitHub and its release-asset
 servers to request public weights; photos, metadata and face embeddings are never sent. After
@@ -67,16 +67,26 @@ disabled. Loading, inference and grouping run in one background worker and reuse
 Missing/incompatible dependencies/models produce a recoverable error without stopping browsing.
 Disabling recognition releases the provider after the operation and retains people/corrections.
 
-For NVIDIA acceleration, choose CUDA only with a compatible ONNX Runtime GPU/CUDA installation.
-The default extra installs the CPU runtime. Follow the runtime's platform-specific installation
-instructions and use one ONNX Runtime distribution at a time. Unavailable CUDA is reported clearly;
-choose CPU to continue. CUDA execution has not been validated in this session.
+For NVIDIA acceleration, use a working NVIDIA driver and a GPU build of ONNX Runtime with
+matching CUDA and cuDNN libraries. The `faces` extra installs CPU ONNX Runtime by default.
+Follow the [ONNX Runtime CUDA compatibility table](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)
+to select a build supported by your driver and Python version. Current PyPI builds and older releases
+may target different CUDA major versions. In your pidx environment, replace `onnxruntime` with the
+compatible `onnxruntime-gpu` build. The `cuda,cudnn` package extras can supply NVIDIA userspace libraries
+when offered by the selected build. Both runtime wheels install the same Python module, so keep a
+single runtime distribution. The `insightface` package metadata may still request the CPU wheel.
+After upgrading face dependencies, check that they have not reinstalled it.
+
+Restart pidx, open **People → Face settings**, choose **CUDA** and save.
+pidx loads locally installed CUDA libraries when the runtime supports it and reports an error if
+either face model session starts without the CUDA provider. Choose **CPU** in the same settings to
+use CPU inference.
 
 ## Minimum faces per person
 
 **People → Face settings → Minimum faces per person** defaults to **3**. Automatic people groups
-with fewer than three current, non-ignored detections are hidden from the normal People list,
-person-photo filters and viewer face boxes. Missing photos, stale detection versions and manually
+with fewer than three current, non-ignored detections are hidden from the normal People list and
+person-photo filters. Missing photos, stale detection versions and manually
 ignored faces do not count. The limit applies to detections of a person across the library, not the
 number of people in one image.
 
@@ -112,9 +122,6 @@ open its full photo.
   **Include ignored** to see it again, then **Restore** to retain its original confirmed assignment.
 - **Photos** opens the paginated photo grid filtered to that identity. The back control returns to People.
 
-The viewer lists associated people and provides optional **Face boxes**. Boxes follow EXIF orientation
-and view rotation. Suggested/confirmed state is shown; no confidence score is a guarantee of identity.
-
 **Regroup suggestions** recomputes only unlocked memberships using the current cosine threshold.
 Confirmed, named, split, merged, rejected and ignored corrections are retained. Anonymous suggestion
 IDs may change during regrouping. A higher threshold is more conservative; tune it on your own library.
@@ -140,8 +147,10 @@ assignments. Rescan folders before running faces after modifying original files.
 
 Cancellation stops between photos/candidates; one ongoing model load or inference must finish first.
 Completed per-photo transactions survive cancellation or restart. Interrupted local indexing jobs
-resume at startup while a compatible model is enabled; explicit cancellations stay cancelled. Use
-Find faces or Settings → Jobs to retry. Model downloads never automatically resume. See
+resume while a compatible model is enabled and indexing is active. Use **Pause AI indexing** in
+the main toolbar to pause both face and object indexing after the current inference. Your pause
+setting survives restart. **Resume AI indexing** continues from completed work. Use **Find faces**
+or **Settings → Jobs** to retry a failed or explicitly cancelled job. Model downloads never automatically resume. See
 [the library guide](LIBRARY.md) for monitoring, catalog Trash and protected backups.
 Normal errors/cancellation clean uncommitted assets; a forced process kill can leave unreferenced files.
 There is no automatic biometric-data purge. Model downloads require the explicit setup action described above.
@@ -151,11 +160,15 @@ There is no automatic biometric-data purge. Model downloads require the explicit
 Tests use synthetic images and injected inference providers. An optional integration test generates
 small constant-output ONNX models and runs the actual InsightFace/ONNX adapter with Python socket
 connections blocked. It requires installed optional dependencies, but never downloads weights. This
-verifies the plumbing, not the accuracy of any pretrained model. Real-model accuracy, CUDA and physical
-Wayland/X11 operation need independent validation with appropriately licensed data/models.
+verifies the adapter with synthetic data. CUDA was additionally checked on an RTX 2060 with
+synthetic ONNX operations and face sessions. Pretrained-model accuracy and physical Wayland/X11
+operation need separate validation.
 
-Grouping is deterministic, incremental nearest-representative cosine matching. Metadata is streamed
-and the number of concurrent inferences is bounded. Candidate comparisons are proportional to faces ×
-people; a vector-accelerated large-library clustering backend is still future performance work. Photos
-are reduced to at most 2400 pixels on the longest side before detection; small/distant/occluded faces
+Grouping processes unassigned faces in catalog ID order and compares each face against the oldest
+eligible representative per person with the same model fingerprint. It skips rejected identities and
+identities already matched in the same photo. If no candidate clears the cosine threshold, it creates
+a new suggested group. Representative queries are reused while the catalog is stable. NumPy scores
+candidates in bounded batches, with exact checks near the threshold and on ties. A pure-Python
+fallback uses the same matching rules. Comparisons still scale with unassigned faces × candidate
+people. Photos are reduced to at most 2400 pixels on the longest side before detection; small/distant/occluded faces
 can be missed, and similar-looking people can be grouped incorrectly. Always review automatic matches.

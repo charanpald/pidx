@@ -354,6 +354,9 @@ class CheckpointArtifact:
     sha256: str
     architecture: str
     license_url: str
+    label: str
+    image_mean: tuple[float, float, float] | None = None
+    image_std: tuple[float, float, float] | None = None
 
 
 # Official repository metadata, immutable revision and LFS SHA-256 checked 2026-11-21.
@@ -365,7 +368,33 @@ CLIP_CHECKPOINT = CheckpointArtifact(
     "ac4f8c4b88af6d963118cbf40ad93176d092abbedfcb752601ae1866352656e6",
     "ViT-B-32",
     "https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K",
+    "ViT-B/32 · Fast",
 )
+
+# Immutable native OpenCLIP artifacts from official LAION metadata, checked 2026-11-28.
+CLIP_VIT_B16 = CheckpointArtifact(
+    "clip-vitb16-laion2b",
+    "https://huggingface.co/laion/CLIP-ViT-B-16-laion2B-s34B-b88K/resolve/"
+    "7288da5a0d6f0b51c4a2b27c624837a9236d0112/open_clip_model.safetensors",
+    598516980,
+    "3f25d29d3cc74e1d25d47e0593b4dd0864ced1e9b4d8e486a247ca4502f227f1",
+    "ViT-B-16",
+    "https://huggingface.co/laion/CLIP-ViT-B-16-laion2B-s34B-b88K",
+    "ViT-B/16 · Balanced (default)",
+)
+CLIP_VIT_L14 = CheckpointArtifact(
+    "clip-vitl14-laion2b",
+    "https://huggingface.co/laion/CLIP-ViT-L-14-laion2B-s32B-b82K/resolve/"
+    "1627032197142fbe2a7cfec626f4ced3ae60d07a/open_clip_pytorch_model.safetensors",
+    1710517748,
+    "7d129ed747e0ed53e82dfcc140382b51be66b56e6a9bdc3258afd2846e3bb019",
+    "ViT-L-14",
+    "https://huggingface.co/laion/CLIP-ViT-L-14-laion2B-s32B-b82K",
+    "ViT-L/14 · Higher accuracy",
+    image_mean=(0.5, 0.5, 0.5),
+    image_std=(0.5, 0.5, 0.5),
+)
+CLIP_CHECKPOINTS = (CLIP_VIT_B16, CLIP_CHECKPOINT, CLIP_VIT_L14)
 
 
 class CheckpointManager:

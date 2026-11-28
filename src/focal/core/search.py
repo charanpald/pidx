@@ -24,6 +24,7 @@ class SearchFilters:
     checksum: str = ""
     similar_group: int | None = None
     geo_bounds: tuple[float, float, float, float] | None = None
+    autotag_id: int | None = None
 
     def validate(self) -> None:
         """Reject configuration values outside supported ranges and required local-file constraints."""

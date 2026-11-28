@@ -112,6 +112,10 @@ class InsightFaceProvider:
             raise RuntimeError(
                 f"{provider} is unavailable; choose CPU or install the matching runtime"
             )
+        if config.device == "CUDA":
+            preload = getattr(ort, "preload_dlls", None)
+            if preload is not None:
+                preload(msvc=False)
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
         options.inter_op_num_threads = 1
@@ -154,6 +158,14 @@ class InsightFaceProvider:
         ):
             raise ValueError(
                 "Select a supported InsightFace detector and ArcFace recognition model"
+            )
+        if config.device == "CUDA" and any(
+            provider not in model.session.get_providers()
+            for model in (self.detector, self.recognizer)
+        ):
+            raise RuntimeError(
+                "CUDA was requested but could not initialize. Check the NVIDIA driver and "
+                "the CUDA and cuDNN versions required by ONNX Runtime."
             )
         context = -1 if config.device == "CPU" else 0
         self.detector.prepare(context, input_size=(640, 640), det_thresh=config.detection_threshold)

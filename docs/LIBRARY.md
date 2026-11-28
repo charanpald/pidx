@@ -9,11 +9,10 @@ albums, Trash, rotation and duplicate review never rewrite, rename or delete the
   Deleting an album removes its memberships only. Select photos and use **Remove selected membership**
   to remove them from the current album.
 - In **All Photos**, select multiple photos and right-click to toggle favorites, set a rating,
-  add them to an existing/new album, or move them to catalog Trash. The viewer also has a rating
-  control and a **Tags & albums** tab. The **Favorites** sidebar remains available.
+  add them to an existing/new album, or move them to catalog Trash. The **Favorites** sidebar remains available.
 - **Timeline** has an expandable year and month tree. Select a year, month or **All dates** to
   browse paginated photos under daily headings. Photos without valid capture EXIF use their file
-  modification time, labeled in viewer metadata.
+  modification time.
 - **Search → Structured filters** includes minimum rating, album, favorite, tags, person, camera and
   inclusive date filters. These SQL constraints work without a semantic model. The main toolbar can
   sort by rating; zero means unrated.

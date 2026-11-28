@@ -18,7 +18,7 @@ from focal.ai.clustering import normalize
 from focal.ai.faces import FaceService
 from focal.ai.models import Detection, FaceConfig, load_config, save_config
 from focal.core.scanner import scan
-from focal.database.store import Face, FaceRejection, Store
+from focal.database.store import Face, FaceRejection, Photo, Store
 
 
 class FakeProvider:
@@ -530,3 +530,58 @@ def test_sensitive_catalog_uses_private_permissions(
 
     # Cleanup
     store.engine.dispose()
+
+
+def test_cluster_reuses_oldest_representative_and_resolves_exact_ties(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """An older matched detection becomes the representative for subsequent matches."""
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    with store.session() as session:
+        faces = list(session.scalars(select(Face).order_by(Face.id)))
+    for face, vector in zip(faces, ([4, 3], [1, 0], [1, 0], [0.4, 0.9]), strict=True):
+        Path(face.embedding_path).write_text(json.dumps(vector))
+    earlier = service.assign([faces[1].id])
+    later = service.assign([faces[2].id])
+
+    # Act
+    count = service.cluster(0.8, threading.Event())
+    with store.session() as session:
+        assignments = list(session.scalars(select(Face.person_id).order_by(Face.id)))
+
+    # Assert
+    assert count == 2
+    assert assignments == [later, earlier, later, later]
+
+
+def test_cluster_refreshes_representatives_after_catalog_write(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """A representative hidden during the pass cannot attract additional matches."""
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    with store.session() as session:
+        faces = list(session.scalars(select(Face).order_by(Face.id)))
+    for face in faces:
+        Path(face.embedding_path).write_text("[1, 0]")
+
+    def hide_first_photo(message: str) -> None:
+        """Simulate a catalog change after the first assignment commits."""
+        if message.startswith("Grouped 1 faces"):
+            with store.session.begin() as session:
+                session.get_one(Photo, faces[0].photo_id).trashed = True
+
+    # Act
+    count = service.cluster(0.9, threading.Event(), hide_first_photo)
+    with store.session() as session:
+        first, second, third, fourth = session.scalars(
+            select(Face.person_id).order_by(Face.id)
+        ).all()
+
+    # Assert
+    assert count == 4
+    assert first != second
+    assert second == third == fourth

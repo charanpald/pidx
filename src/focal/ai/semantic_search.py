@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from focal.ai.clustering import cosine, normalize, read_embedding
 from focal.ai.embeddings import EmbeddingProvider, SemanticConfig
@@ -192,6 +192,16 @@ class SemanticService:
                             )
                         elif row is not None:
                             row.tag_signature = signature
+                        # Only this model's unreviewed tags now represent the photo.
+                        session.execute(
+                            update(ImageEmbedding)
+                            .where(
+                                ImageEmbedding.photo_id == photo.id,
+                                ImageEmbedding.model_id != provider.model_id,
+                                ImageEmbedding.tag_signature != "",
+                            )
+                            .values(tag_signature="")
+                        )
                         TagService.suggest(
                             session, photo.id, photo.checksum, provider.model_id, suggestions
                         )

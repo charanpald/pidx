@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NoReturn
 
 import pytest
 from PIL import Image
 
+from focal.ai import embeddings
 from focal.ai.embeddings import OpenCLIPProvider, SemanticConfig
+from focal.ai.model_catalog import CLIP_CHECKPOINTS, CheckpointArtifact
 
 
+@pytest.mark.parametrize("preset", CLIP_CHECKPOINTS, ids=lambda preset: preset.id)
 def test_real_openclip_adapter_uses_local_paired_encoders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preset: CheckpointArtifact
 ) -> None:
     """Verify real openclip adapter uses local paired encoders."""
 
@@ -38,10 +43,14 @@ def test_real_openclip_adapter_uses_local_paired_encoders(
     model, _, _ = factory("imgTiny", pretrained=None, load_weights=False)
     checkpoint = tmp_path / "generated.safetensors"
     safetensors.save_file(model.state_dict(), str(checkpoint))
+    synthetic = replace(preset, sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest())
+    monkeypatch.setattr(embeddings, "CLIP_CHECKPOINTS", (synthetic,))
 
     def local_factory(name: str, **kwargs: Any) -> Any:
         """Construct generated local OpenCLIP weights without a pretrained initializer."""
-        assert name == "ViT-B-32"
+        assert name == preset.architecture
+        assert kwargs["image_mean"] == preset.image_mean
+        assert kwargs["image_std"] == preset.image_std
         assert kwargs["pretrained"] is None and not kwargs["load_weights"]
         assert not kwargs["pretrained_image"] and not kwargs["pretrained_text"]
         return factory("imgTiny", **kwargs)
@@ -59,6 +68,7 @@ def test_real_openclip_adapter_uses_local_paired_encoders(
     provider = OpenCLIPProvider(
         SemanticConfig(
             enabled=True,
+            architecture=preset.architecture,
             checkpoint=str(checkpoint),
             license_accepted=True,
             license_note="Randomly initialized synthetic test parameters",

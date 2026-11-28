@@ -1,38 +1,28 @@
-"""Display original photos without modifying files and edit catalog organization."""
+"""Display original photos without modifying files."""
 
 from __future__ import annotations
 
-import json
 import threading
 from collections.abc import Callable
 from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
-from PySide6.QtCore import QSignalBlocker, Qt, QThreadPool, QTimer
-from PySide6.QtGui import QColor, QImage, QKeySequence, QPen, QPixmap, QShortcut
+from PySide6.QtCore import Qt, QThreadPool, QTimer
+from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QGraphicsScene,
     QGraphicsView,
     QHBoxLayout,
-    QLabel,
     QMessageBox,
     QPushButton,
-    QSpinBox,
-    QTabWidget,
-    QTextEdit,
     QVBoxLayout,
 )
 
-from focal.ai.faces import FaceCard, FaceService
 from focal.core.images import decode_image
 from focal.core.jobs import Job
 from focal.database.store import Photo, Store
-from focal.services.library import LibraryService
-from focal.services.tags import TagService
 from focal.ui.icons import ui_icon
-from focal.ui.tag_review import TagReview
 
 
 class Canvas(QGraphicsView):
@@ -55,7 +45,7 @@ class Canvas(QGraphicsView):
 
 
 class PhotoViewer(QDialog):
-    """Navigate filtered originals and save only catalog edits."""
+    """Display and navigate originals in the current filtered library."""
 
     def __init__(
         self,
@@ -66,7 +56,7 @@ class PhotoViewer(QDialog):
         parent: QtWidgets.QWidget | None = None,
         browse: dict | None = None,
     ) -> None:
-        """Bind filtered navigation and catalog edits to background original-image decoding."""
+        """Bind filtered navigation and view controls to background original-image decoding."""
         super().__init__(parent)
         self.photos, self.position, self.store, self.pool = photos, position, store, pool
         self.browse = browse
@@ -75,18 +65,17 @@ class PhotoViewer(QDialog):
         self.busy = False
         self.jobs: set[Job] = set()
         self.decode_jobs: set[Job] = set()
-        self.overlays: list = []
         self.generation = 0
-        self.angle = 0
         self.setWindowTitle("pidx · Photo viewer")
         self.resize(1100, 760)
-        layout = QHBoxLayout(self)
-        left = QVBoxLayout()
+        layout = QVBoxLayout(self)
         toolbar = QHBoxLayout()
         self.scene = QGraphicsScene(self)
         self.canvas = Canvas(self.scene)
         self.canvas.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.canvas.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.canvas.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.canvas.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         actions = [
             ("Previous", "back", lambda: self.navigate(-1)),
             ("Next", "next", lambda: self.navigate(1)),
@@ -102,30 +91,8 @@ class PhotoViewer(QDialog):
         self.favorite_button.setEnabled(False)
         self.favorite_button.clicked.connect(self.favorite)
         toolbar.addWidget(self.favorite_button)
-        self.rating = QSpinBox()
-        self.rating.setRange(0, 5)
-        self.rating.setPrefix("Rating: ")
-        self.rating.setSpecialValueText("Unrated")
-        self.rating.setEnabled(False)
-        self.rating.valueChanged.connect(self.set_rating)
-        toolbar.addWidget(self.rating)
-        self.show_faces = QCheckBox("Face boxes")
-        self.show_faces.toggled.connect(self.toggle_faces)
-        toolbar.addWidget(self.show_faces)
-        left.addLayout(toolbar)
-        self.label = QLabel()
-        left.addWidget(self.label)
-        left.addWidget(self.canvas)
-        layout.addLayout(left, 1)
-        self.metadata = QTextEdit()
-        self.metadata.setReadOnly(True)
-        self.metadata.setMaximumWidth(300)
-        self.tabs = QTabWidget()
-        self.tabs.setMaximumWidth(380)
-        self.tabs.addTab(self.metadata, "Metadata")
-        self.tag_review = TagReview(TagService(store), pool, self)
-        self.tabs.addTab(self.tag_review, "Tags & albums")
-        layout.addWidget(self.tabs)
+        layout.addLayout(toolbar)
+        layout.addWidget(self.canvas, 1)
         QShortcut(QKeySequence("Right"), self, lambda: self.navigate(1))
         QShortcut(QKeySequence("Left"), self, lambda: self.navigate(-1))
         self.load()
@@ -141,23 +108,17 @@ class PhotoViewer(QDialog):
             old_job.cancel.set()
         self.generation += 1
         generation = self.generation
-        self.angle = 0
         self.canvas.resetTransform()
-        self.overlays.clear()
         self.scene.clear()
         self.current = None
-        self.tag_review.set_photo(None)
         self.favorite_button.setEnabled(False)
-        self.rating.setEnabled(False)
-        self.label.setText("Loading photo…")
-        self.metadata.clear()
         position = self.position
         browse = self.browse
 
         def decode(
             cancel: threading.Event, progress: Callable[[str], None]
-        ) -> tuple[Photo, QImage, int, int, list[FaceCard]] | None:
-            """Read the selected original and its current face overlays in a worker."""
+        ) -> tuple[Photo, QImage, int, int] | None:
+            """Resolve the filtered position and decode the selected original in a worker."""
             if browse is None:
                 total = len(self.photos)
                 photo = self.photos[position % total]
@@ -179,52 +140,19 @@ class PhotoViewer(QDialog):
                 photo = records[0]
             if cancel.is_set():
                 return None
-            faces = FaceService(self.store).faces(photo_id=photo.id, limit=1000)
-            return photo, decode_image(Path(photo.path)), total, actual_position, faces
+            return photo, decode_image(Path(photo.path)), total, actual_position
 
         job = Job(decode)
 
-        def ready(result: tuple[Photo, QImage, int, int, list[FaceCard]] | None) -> None:
+        def ready(result: tuple[Photo, QImage, int, int] | None) -> None:
             """Apply a completed worker result only to the current view generation."""
             if generation == self.generation and result is not None:
-                photo, image, self.total, self.position, faces = result
+                photo, image, self.total, self.position = result
                 self.current = photo
-                self.tag_review.set_photo(photo.id)
                 self.scene.addPixmap(QPixmap.fromImage(image))
                 self.scene.setSceneRect(0, 0, image.width(), image.height())
-                for face in faces:
-                    x1, y1, x2, y2 = face.box
-                    pen = QPen(QColor("#63d7a1" if face.locked else "#f6bd60"))
-                    pen.setCosmetic(True)
-                    pen.setWidth(2)
-                    box = self.scene.addRect(
-                        x1 * image.width(),
-                        y1 * image.height(),
-                        (x2 - x1) * image.width(),
-                        (y2 - y1) * image.height(),
-                        pen,
-                    )
-                    box.setToolTip(face.name + (" (confirmed)" if face.locked else " (suggested)"))
-                    box.setVisible(self.show_faces.isChecked())
-                    self.overlays.append(box)
-                self.label.setText(f"{photo.filename} · {self.position + 1} of {self.total}")
-                self.metadata.setPlainText(
-                    f"{photo.path}\n{photo.width} × {photo.height} · {photo.size:,} bytes\n"
-                    + "\n".join(f"{k}: {v}" for k, v in json.loads(photo.metadata_json).items())
-                )
-                if faces:
-                    self.metadata.append(
-                        "\nPeople (review matches):\n"
-                        + "\n".join(
-                            face.name + (" · confirmed" if face.locked else " · suggested")
-                            for face in faces
-                        )
-                    )
                 self.show_favorite(photo.favorite)
-                self.favorite_button.setEnabled(True)
-                with QSignalBlocker(self.rating):
-                    self.rating.setValue(photo.rating)
-                self.rating.setEnabled(True)
+                self.favorite_button.setEnabled(not self.busy)
                 self.fit()
 
         job.signals.result.connect(ready)
@@ -232,7 +160,10 @@ class PhotoViewer(QDialog):
         def failed(message: str) -> None:
             """Display the worker failure while retaining existing catalog data."""
             if generation == self.generation:
-                self.label.setText("Unable to open image: " + message)
+                error = self.scene.addText("Unable to open image: " + message)
+                error.setDefaultTextColor(self.canvas.palette().text().color())
+                self.scene.setSceneRect(error.boundingRect())
+                self.canvas.centerOn(error)
 
         job.signals.error.connect(failed)
 
@@ -245,30 +176,6 @@ class PhotoViewer(QDialog):
         self.jobs.add(job)
         self.decode_jobs.add(job)
         self.pool.start(job, 20)
-
-    def set_rating(self, value: int) -> None:
-        """Persist the selected catalog rating without rewriting EXIF."""
-        if self.current is None:
-            return
-        photo_id = self.current.id
-        self.rating.setEnabled(False)
-        job = Job(lambda cancel, progress: LibraryService(self.store).rating([photo_id], value))
-        self.jobs.add(job)
-        job.signals.error.connect(lambda message: QMessageBox.warning(self, "Rating", message))
-
-        def finished() -> None:
-            """Release completed worker state and update the available controls."""
-            self.jobs.discard(job)
-            if self.current is not None and self.current.id == photo_id:
-                self.rating.setEnabled(True)
-
-        job.signals.finished.connect(finished)
-        self.pool.start(job)
-
-    def toggle_faces(self, visible: bool) -> None:
-        """Show or hide current identity overlays on the displayed photo."""
-        for item in self.overlays:
-            item.setVisible(visible)
 
     def fit(self) -> None:
         """Fit the complete displayed image into the available viewer canvas."""
@@ -322,7 +229,7 @@ class PhotoViewer(QDialog):
 
     def reject(self) -> None:
         """Cancel dialog work and wait until workers can release their references safely."""
-        if self.jobs or self.tag_review.jobs:
+        if self.jobs:
             for job in self.decode_jobs:
                 job.cancel.set()
             self.generation += 1
@@ -335,10 +242,9 @@ class PhotoViewer(QDialog):
         for job in self.decode_jobs:
             job.cancel.set()
         self.generation += 1
-        if self.jobs or self.tag_review.jobs:
+        if self.jobs:
             event.ignore()
             QTimer.singleShot(50, self.close)
             return
-        self.overlays.clear()
         self.scene.clear()
         super().closeEvent(event)

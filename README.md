@@ -51,8 +51,8 @@ Optional face-inference dependencies are installed with `.venv/bin/pip install -
 Open **People → Face settings**, choose **Buffalo L**, **Buffalo SC** or **Antelope v2**,
 acknowledge the weight license, and click **Download & use**, then **Save** and **Find faces**.
 A custom ONNX-file option remains available. No weights are
-bundled or downloaded automatically. Naming, merge/split, confirm/reject, ignore/restore, person
-photo filtering and optional viewer face boxes are available. **Minimum faces per person** defaults to
+bundled or downloaded automatically. Naming, merge/split, confirm/reject, ignore/restore and person
+photo filtering are available. **Minimum faces per person** defaults to
 three; smaller automatic groups can be reviewed using **Show ignored groups**.
 
 Follow the [model setup, licensing and correction guide](docs/FACES.md) before enabling recognition.
@@ -66,8 +66,7 @@ OpenCLIP checkpoint (or select a matching local safetensors checkpoint), save an
 Search natural-language concepts and combine them with people, date, tag, favorite, camera and album
 and minimum-rating filters. Metadata-only search needs no ML model. Missing FAISS uses a slower streaming fallback.
 
-The viewer's **Tags & albums** tab accepts/removes AI suggestions, adds manual tags and manages photo
-album membership. Manual tags and accepted/rejected decisions survive reprocessing. Similarity scores
+Existing manual tags and accepted/rejected decisions survive reprocessing. Similarity scores
 are relevance estimates, not proof of image contents. See [docs/SEARCH.md](docs/SEARCH.md) for setup,
 licensing, filters, recovery and limitations.
 

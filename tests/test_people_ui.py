@@ -125,10 +125,10 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     view.close()
 
 
-def test_people_photos_filter_and_viewer_overlay(
+def test_people_photos_filter_and_viewer(
     qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Open a face's original and verify person-scoped browsing and viewer overlays."""
+    """Open a face's original and verify person-scoped browsing."""
 
     # Arrange
     root = tmp_path / "photos"
@@ -205,17 +205,10 @@ def test_people_photos_filter_and_viewer_overlay(
     qtbot.waitUntil(lambda: viewer.current is not None)
 
     # Assert
-    assert len(viewer.overlays) == 1
-    assert not viewer.overlays[0].isVisible()
+    assert viewer.total == 2
+    assert len(viewer.scene.items()) == 1
 
-    # Act
-    viewer.show_faces.setChecked(True)
-
-    # Assert
-    assert viewer.overlays[0].isVisible()
-    assert "suggested" in viewer.metadata.toPlainText()
-
-    # Arrange
+    # Cleanup
     viewer.close()
 
     # Act

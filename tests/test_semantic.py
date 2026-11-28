@@ -315,6 +315,44 @@ def test_model_spaces_never_mix_and_rank_order_persists(
     assert store.page(ranked_ids=()) == []
 
 
+def test_switching_models_refreshes_tags_using_cached_vectors(
+    semantic_library: tuple[Store, SemanticService, Path],
+) -> None:
+    """Restore a prior model's suggestions even if the intervening model produced zero tags."""
+    # Arrange
+    store, service, _ = semantic_library
+    first, second = FakeCLIP(), FakeCLIP()
+    second.model_id = "synthetic-v2"
+    tags = TagService(store)
+    photo = store.page()[0]
+    tags.add(photo.id, "Manual label")
+
+    # Act
+    first_result = service.index(first, config(), threading.Event())
+    before = tags.tags(photo.id)
+
+    # Assert
+    assert first_result == (4, 0)
+    assert any(tag.status == "suggested" for tag in before)
+
+    # Act
+    second_result = service.index(second, replace(config(), auto_tags=False), threading.Event())
+    between = tags.tags(photo.id)
+
+    # Assert
+    assert second_result == (4, 0)
+    assert [tag.name for tag in between] == ["Manual label"]
+
+    # Act
+    restored_result = service.index(first, config(), threading.Event())
+    restored = tags.tags(photo.id)
+
+    # Assert
+    assert restored_result == (4, 0)
+    assert first.images == 4
+    assert restored == before
+
+
 def test_optional_settings_and_user_organization_survive_migration(
     semantic_library: tuple[Store, SemanticService, Path],
 ) -> None:

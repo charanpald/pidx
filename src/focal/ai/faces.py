@@ -12,10 +12,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Connection, delete, func, select, update
+from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from focal.ai.clustering import cosine, normalize, read_embedding
+from focal.ai.clustering import FaceRepresentative, FaceScorer, normalize, read_embedding
 from focal.ai.models import FaceProvider
 from focal.database.store import (
     Face,
@@ -451,6 +452,8 @@ class FaceService:
         """Group compatible face embeddings while preserving authoritative user corrections."""
         if not 0.1 <= threshold <= 0.99:
             raise ValueError("Invalid similarity threshold")
+        if cancel.is_set():
+            return 0
         if regroup:
             with self.store.session.begin() as session:
                 session.execute(
@@ -458,26 +461,31 @@ class FaceService:
                     .where(Face.locked.is_(False), Face.ignored.is_(False), Face.active.is_(True))
                     .values(person_id=None)
                 )
-        # Retain a bounded prefix of frequently revisited vectors for this run only.
-        # Keeping it across sequential candidate scans avoids eviction on every large pass.
-        embeddings: dict[str, tuple[float, ...]] = {}
-        remaining_components = 1_048_576
+        # Keep one SQLite connection so data_version distinguishes other catalog
+        # writers from assignments made by this pass.
+        with self.store.engine.connect() as connection:
+            return self._cluster(connection, threshold, cancel, progress)
 
-        def embedding(path: str) -> tuple[float, ...]:
-            """Reuse normalized private vectors within this invocation's memory budget."""
-            nonlocal remaining_components
-            cached = embeddings.get(path)
-            if cached is not None:
-                return cached
-            vector = read_embedding(path)
-            if len(embeddings) < 2048 and len(vector) <= remaining_components:
-                embeddings[path] = vector
-                remaining_components -= len(vector)
-            return vector
-
+    def _cluster(
+        self,
+        connection: Connection,
+        threshold: float,
+        cancel: threading.Event,
+        progress: Callable[[str], None],
+    ) -> int:
+        """Update the representative snapshot across short, individually committed assignments."""
+        representatives: dict[str, dict[int, FaceRepresentative]] = {}
+        scorer = FaceScorer(read_embedding)
+        version = None
         count = last_id = 0
         while not cancel.is_set():
-            with self.store.session() as session:
+            with self.store.session(bind=connection) as session:
+                current_version = (
+                    session.connection().exec_driver_sql("PRAGMA data_version").scalar()
+                )
+                if version != current_version:
+                    representatives.clear()
+                    version = current_version
                 face = session.scalar(
                     select(Face)
                     .join(Photo, Face.photo_id == Photo.id)
@@ -493,45 +501,30 @@ class FaceService:
                 )
                 if face is None:
                     break
-                last_id = face.id
-                vector = embedding(face.embedding_path)
-                rejected = select(FaceRejection.person_id).where(FaceRejection.face_id == face.id)
-                same_photo = select(Face.person_id).where(
-                    Face.photo_id == face.photo_id,
-                    Face.source_checksum == face.source_checksum,
-                    Face.active.is_(True),
-                    Face.ignored.is_(False),
-                    Face.person_id.is_not(None),
-                )
-                # A fixed representative avoids transitive chains of barely similar faces.
-                representatives = (
-                    select(func.min(Face.id))
-                    .join(Photo, Face.photo_id == Photo.id)
-                    .where(
-                        *visible_faces(),
-                        Face.person_id.is_not(None),
-                        Face.ignored.is_(False),
-                        Face.model_id == face.model_id,
-                        Face.person_id.not_in(rejected),
-                        Face.person_id.not_in(same_photo),
-                    )
-                    .group_by(Face.person_id)
-                )
-                best_id, best_score = None, threshold
-                candidates = (
-                    select(Face.person_id, Face.embedding_path)
-                    .where(Face.id.in_(representatives))
-                    .order_by(Face.id)
-                    .execution_options(yield_per=128)
-                )
-                for person_id, embedding_path in session.execute(candidates):
-                    if cancel.is_set():
-                        return count
-                    score = cosine(vector, embedding(embedding_path))
-                    if score >= best_score:
-                        best_id, best_score = person_id, score
-            with self.store.session.begin() as session:
+                if face.model_id not in representatives:
+                    representatives[face.model_id] = self._representatives(session, face.model_id)
+                candidates = representatives[face.model_id]
+                excluded = self._excluded_people(session, face)
+
+            best_id = scorer.closest(
+                scorer.embedding(face.embedding_path),
+                candidates.values(),
+                excluded,
+                threshold,
+                cancel,
+            )
+            if cancel.is_set():
+                break
+            with self.store.session(bind=connection) as session, session.begin():
+                # Check for intervening writes and commit under the same short SQLite write lock.
+                writer = session.connection()
+                writer.exec_driver_sql("BEGIN IMMEDIATE")
+                if cancel.is_set():
+                    break
+                if writer.exec_driver_sql("PRAGMA data_version").scalar() != version:
+                    continue
                 current = session.get(Face, face.id)
+                last_id = face.id
                 if (
                     current is None
                     or current.locked
@@ -545,6 +538,47 @@ class FaceService:
                     session.flush()
                     best_id = person.id
                 current.person_id = best_id
+            old = candidates.get(best_id)
+            if old is None or face.id < old.id:
+                candidates[best_id] = FaceRepresentative(face.id, best_id, face.embedding_path)
             count += 1
             progress(f"Grouped {count} faces; suggestions need review")
         return count
+
+    @staticmethod
+    def _representatives(session: Session, model_id: str) -> dict[int, FaceRepresentative]:
+        """Read the oldest visible, non-ignored representative per person for this model."""
+        oldest = (
+            select(func.min(Face.id))
+            .join(Photo, Face.photo_id == Photo.id)
+            .where(
+                *visible_faces(),
+                Face.person_id.is_not(None),
+                Face.ignored.is_(False),
+                Face.model_id == model_id,
+            )
+            .group_by(Face.person_id)
+        )
+        candidates = select(Face.person_id, Face.id, Face.embedding_path).where(Face.id.in_(oldest))
+        return {
+            person_id: FaceRepresentative(face_id, person_id, path)
+            for person_id, face_id, path in session.execute(candidates)
+            if person_id is not None
+        }
+
+    @staticmethod
+    def _excluded_people(session: Session, face: Face) -> set[int]:
+        """Exclude rejected identities and identities already assigned in the same source photo."""
+        rejected = select(FaceRejection.person_id).where(FaceRejection.face_id == face.id)
+        same_photo = select(Face.person_id).where(
+            Face.photo_id == face.photo_id,
+            Face.source_checksum == face.source_checksum,
+            Face.active.is_(True),
+            Face.ignored.is_(False),
+            Face.person_id.is_not(None),
+        )
+        return {
+            person_id
+            for person_id in session.scalars(rejected.union(same_photo))
+            if person_id is not None
+        }

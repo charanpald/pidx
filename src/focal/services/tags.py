@@ -4,10 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from focal.database.store import Album, AlbumMember, Photo, PhotoTag, Store, Tag
+from focal.database.store import (
+    Album,
+    AlbumMember,
+    Photo,
+    PhotoTag,
+    Store,
+    Tag,
+    current_autotag,
+    visible_photo,
+)
 
 
 @dataclass(frozen=True)
@@ -19,6 +28,15 @@ class TagCard:
     source: str
     status: str
     score: float | None
+
+
+@dataclass(frozen=True)
+class AutotagGroup:
+    """Identify an AI tag and the number of browsable photos it matches."""
+
+    id: int
+    name: str
+    count: int
 
 
 def valid_name(name: str) -> str:
@@ -72,6 +90,24 @@ class TagService:
                         source_checksum=checksum,
                     )
                 )
+
+    def autotag_groups(self) -> list[AutotagGroup]:
+        """List AI labels on at least six visible photos, ordered by size and name."""
+        photo_count = func.count(PhotoTag.photo_id)
+        statement = (
+            select(Tag.id, Tag.name, photo_count)
+            .join(PhotoTag, PhotoTag.tag_id == Tag.id)
+            .join(Photo, Photo.id == PhotoTag.photo_id)
+            .where(visible_photo(), current_autotag())
+            .group_by(Tag.id)
+            .having(photo_count > 5)
+            .order_by(photo_count.desc(), Tag.key)
+        )
+        with self.store.session() as session:
+            return [
+                AutotagGroup(tag_id, name, count)
+                for tag_id, name, count in session.execute(statement)
+            ]
 
     def tags(self, photo_id: int, include_rejected: bool = False) -> list[TagCard]:
         """Return current tag cards, optionally including rejected decisions for explicit review."""

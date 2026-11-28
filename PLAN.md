@@ -11,8 +11,8 @@
   pages, at most 256 decoded thumbnails, multiple selection, keyboard navigation and size control.
 - [x] Background full-resolution viewer with zoom/pan, fit on resize, actual size, view rotation,
   and previous/next navigation across the entire filtered library, including unloaded pages.
-- [x] EXIF panel (nested camera/GPS metadata, plus optional ExifTool); normalized capture-date
-  strings, with clearly labeled filesystem-time fallback when capture metadata is unavailable.
+- [x] Catalog EXIF metadata (including optional ExifTool) and normalized capture dates with a
+  filesystem-time fallback.
 - [x] Background discovery/indexing with progress bar, checked/total/indexed/error counts, cancellation,
   graceful shutdown and safe manual restart after interruption. Discovery paths are spooled to
   SQLite instead of accumulating a library-sized Python list.
@@ -42,19 +42,22 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Paginated People list sorted by distinct photo count, inline renaming, and face review and corrections.
 - [x] Double-click a face thumbnail to open its original in the full photo viewer.
 - [x] Persistent locks/rejections preserved during regrouping and same-version asset regeneration.
-- [x] Person-filtered virtual photo browsing and optional viewer face boxes with recognized-person metadata.
+- [x] Person-filtered virtual photo browsing.
 - [x] Optional enable/disable, similarity/detection thresholds, background progress and cancellation.
 - [x] Automatic face processing after folder scans while enabled; reuse of the loaded provider.
 - [x] `0003_faces` migration preserves existing photos/favorites; tests exercise a real phase-1-only schema.
 
 Setup and licenses: [docs/FACES.md](docs/FACES.md). No pretrained weights were downloaded in this session.
-Actual ONNX execution was tested with generated constant models and network connections blocked;
-pretrained-model recognition accuracy and CUDA acceleration have not been tested.
-Face candidate matching filters same-photo memberships and negative matches in SQL and reuses a
-bounded set of normalized embeddings during each run. A synthetic 300-face grouping pass with
-512-component embeddings and distinct identities took 1.35 s, down from 23.31 s on this host.
-Matching still scales with faces × people. Vector acceleration and 100k-face validation remain
-future work. Cancellation cannot interrupt one inference.
+Actual ONNX execution was tested with generated constant models and network connections blocked.
+CUDA 12 ONNX Runtime ran synthetic convolution and matrix multiplication on an RTX 2060, and
+both synthetic face sessions initialized with CUDA. Pretrained-model accuracy remains unverified.
+Face grouping uses greedy cosine matching against the oldest eligible face per person and model.
+The worker reuses representative queries, checks for concurrent catalog writes, and scores compatible
+embeddings in bounded NumPy batches with exact threshold and tie checks. The same synthetic benchmark
+with 512-component embeddings and distinct identities took 0.61 s versus 1.28 s at 300 faces,
+2.19 s versus 9.62 s at 1,000 faces, and 6.38 s versus 44.17 s at 2,200 faces on this host.
+These timings exclude photo decoding and model inference. Matching still scales with unassigned
+faces × candidate people, and 100k-face validation remains future work. Cancellation cannot interrupt one inference.
 Changed checksums/model fingerprints archive prior corrections rather than mapping them blindly to
 new detections. Process kills can leave orphan assets; automated biometric purge/garbage collection
 is not implemented. Durable local AI job recovery is included in Phase 4.
@@ -62,7 +65,7 @@ is not implemented. Durable local AI job recovery is included in Phase 4.
 ## Phase 3 — semantic search: implemented
 
 - [x] Replaceable paired OpenCLIP encoders with strict local safetensors loading and normalized vectors.
-- [x] Optional CPU/CUDA configuration, explicit license record and pinned opt-in LAION checkpoint download.
+- [x] Optional CPU/CUDA configuration, explicit license record and three pinned opt-in LAION checkpoint downloads, with ViT-B/16 the default for new setups.
 - [x] Checksum/model-versioned external image embeddings, incremental indexing, cancellation and retry.
 - [x] Persistent FAISS cosine search with generation manifests, staged publication and automatic recovery.
 - [x] Exact streaming fallback when FAISS is absent; at most one resident vector model space.
@@ -70,7 +73,8 @@ is not implemented. Durable local AI job recovery is included in Phase 4.
   dates, accepted/manual tags, favorites, camera make/model and album membership.
 - [x] Ranked paginated grid/viewer navigation, bounded result limit and explicit relevance-estimate labeling.
 - [x] Configurable vocabulary, cosine cutoff and maximum AI-tag suggestions per image.
-- [x] Viewer tag review (accept/reject/restore), manual tags and protected decisions across reprocessing.
+- [x] Catalog tag review service, manual tags and protected decisions across reprocessing.
+- [x] Autotags sidebar with paginated photo browsing for AI labels on at least six visible photos.
 - [x] Basic album create/assign/remove-membership controls to make album filters usable; full management is later.
 - [x] `0004_semantic` migration preserves the existing catalog, people/corrections and organization data.
 - [x] Enabled background semantic processing after scans; explicit force-rebuild from saved vectors.
@@ -87,7 +91,7 @@ Forced-kill orphan cleanup and the 100k real-photo benchmark remain outstanding;
 - [x] Timeline with an expandable year/month tree, paginated day sections and full-scope viewer navigation.
 - [x] Exact SHA-256 groups and cached 64-bit dHash similarity groups, conservative leader-based
   matching, cancellable atomic publication and two-photo comparison with fitted previews.
-- [x] Batch favorites, catalog ratings (0–5), rating sorting/filtering and viewer editing.
+- [x] Batch favorites, catalog ratings (0–5), rating sorting/filtering and batch editing.
 - [x] Recoverable catalog Trash, including records whose originals are missing; restore preserves
   tags, albums, favorites and face corrections. No original-file deletion or permanent purge.
 - [x] Bundled public-domain Natural Earth offline map, GPS normalization, zoom/pan, SQL clusters
@@ -315,3 +319,16 @@ reads existing catalog state in bounded batches and keeps per-file writes and ca
 On this host, 80 generated 12-megapixel JPEGs imported in 1.08 s, down from 5.81 s. For 1,000
 generated tiny JPEGs, an unchanged rescan took 0.046 s, down from 0.292 s. These runs excluded
 optional ExifTool, face recognition and semantic indexing.
+
+## Photo viewer controls
+
+The photo viewer shows the image and Previous, Next, Fit, 1:1, Rotate view and Favorite.
+Ratings and album assignment are available from the library grid. Metadata, face boxes and
+tag review are no longer shown in the viewer.
+
+## Background AI indexing
+
+Enabled face and object models index automatically on startup, after successful scans and after
+saving model settings. The toolbar's Pause AI indexing control stops both pipelines at their next
+cancellation checkpoint and retains completed work. The pause persists across restarts. Resume AI
+indexing recovers queued local jobs and runs incremental indexing for enabled models.

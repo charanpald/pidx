@@ -9,7 +9,7 @@ from concurrent.futures import CancelledError
 from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
-from PySide6.QtCore import QThreadPool, QTimer
+from PySide6.QtCore import QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFormLayout,
@@ -31,7 +31,7 @@ from focal.ai.embeddings import (
     missing_semantic_dependencies,
     save_semantic_config,
 )
-from focal.ai.model_catalog import CheckpointManager
+from focal.ai.model_catalog import CLIP_CHECKPOINTS, CheckpointManager
 from focal.ai.semantic_search import SemanticService
 from focal.ai.vector_index import SearchHit
 from focal.core.job_journal import JobJournal
@@ -44,6 +44,8 @@ from focal.ui.semantic_settings import SemanticSettings
 
 class SearchView(QWidget):
     """Present local concept search and independent structured catalog filters."""
+
+    tagsChanged = Signal()
 
     def __init__(
         self,
@@ -61,6 +63,8 @@ class SearchView(QWidget):
         self.pool.setMaxThreadCount(1)
         self.jobs: set[Job] = set()
         self.running: Job | None = None
+        self.index_job: Job | None = None
+        self.index_paused = False
         self.provider: EmbeddingProvider | None = None
         self.provider_key: tuple = ()
         self.config = SemanticConfig()
@@ -175,18 +179,22 @@ class SearchView(QWidget):
         self.track(job)
         self.model.refresh()
 
-    def track(self, job: Job, running: bool = False) -> None:
+    def track(self, job: Job, running: bool = False, indexing: bool = False) -> None:
         """Retain worker references and connect completion, failure, and UI-state handlers."""
         self.jobs.add(job)
         if running:
             self.running = job
-        job.signals.error.connect(self.error)
+        if indexing:
+            self.index_job = job
+        job.signals.error.connect(self.index_error if indexing else self.error)
 
         def finished() -> None:
             """Release completed worker state and update the available controls."""
             self.jobs.discard(job)
             if self.running is job:
                 self.running = None
+            if self.index_job is job:
+                self.index_job = None
             self.update_controls()
             if self.pending_index and self.running is None and not self.closing:
                 self.pending_index = False
@@ -201,8 +209,8 @@ class SearchView(QWidget):
         busy = bool(self.jobs)
         ready = self.loaded_config and self.config.enabled and not self.missing and not self.closing
         self.settings_button.setEnabled(self.loaded_config and not busy and not self.closing)
-        self.index_button.setEnabled(ready and not busy)
-        self.rebuild_button.setEnabled(ready and not busy)
+        self.index_button.setEnabled(ready and not busy and not self.index_paused)
+        self.rebuild_button.setEnabled(ready and not busy and not self.index_paused)
         self.search_button.setEnabled(self.loaded_config and not busy and not self.closing)
         self.cancel_button.setEnabled(self.running is not None)
 
@@ -214,10 +222,25 @@ class SearchView(QWidget):
             )
             QMessageBox.warning(self, "Local search", message.strip().splitlines()[-1])
 
+    def index_error(self, message: str) -> None:
+        """Report background object indexing failures in Search without opening a dialog."""
+        if not self.closing:
+            self.status.setText("Object indexing failed. " + message.strip().splitlines()[-1])
+
+    def set_index_paused(self, paused: bool) -> None:
+        """Pause index work without interrupting searches against completed results."""
+        self.index_paused = paused
+        if paused:
+            self.pending_index = False
+            if self.index_job is not None:
+                self.cancel(resume=True)
+        self.update_controls()
+
     def settings(self) -> None:
         """Open provider setup and serialize any accepted configuration changes."""
-        manager = CheckpointManager(self.service.assets.parent / "models")
-        dialog = SemanticSettings(self.config, manager, self)
+        root = self.service.assets.parent / "models"
+        managers = tuple(CheckpointManager(root, preset) for preset in CLIP_CHECKPOINTS)
+        dialog = SemanticSettings(self.config, managers, self)
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         config = dialog.config
@@ -228,9 +251,8 @@ class SearchView(QWidget):
             self.config = config
             self.provider = None
             self.provider_key = ()
-            self.status.setText(
-                "Settings saved. Index library to create or refresh embeddings and tag suggestions."
-            )
+            self.status.setText("Search and tag settings saved.")
+            self.request_index()
 
         job.signals.result.connect(ready)
         self.track(job)
@@ -256,7 +278,13 @@ class SearchView(QWidget):
 
     def request_index(self) -> None:
         """Queue enabled local indexing after current work finishes."""
-        if self.closing or not self.loaded_config or not self.config.enabled or self.missing:
+        if (
+            self.closing
+            or self.index_paused
+            or not self.loaded_config
+            or not self.config.enabled
+            or self.missing
+        ):
             return
         if self.running is not None:
             self.pending_index = True
@@ -285,17 +313,20 @@ class SearchView(QWidget):
         job.signals.progress.connect(self.status.setText)
         job.signals.result.connect(
             lambda result: self.status.setText(
-                "Indexing cancelled; completed photos are saved."
+                "Object indexing paused; completed photos are saved."
+                if job.cancel.is_set() and job.cancel.resume_on_restart
+                else "Indexing cancelled; completed photos are saved."
                 if result is None or job.cancel.is_set()
-                else f"Index complete: {result[0]} photos processed, {result[1]} errors. Search or review suggested tags."
+                else f"Index complete: {result[0]} photos processed, {result[1]} errors. Browse matches in Autotags."
             )
         )
+        job.signals.finished.connect(self.tagsChanged.emit)
         self.status.setText("Loading the local model / indexing images…")
-        self.track(job, running=True)
+        self.track(job, running=True, indexing=True)
 
     def rebuild(self) -> None:
         """Rebuild the persistent vector snapshot from authoritative saved embeddings."""
-        if self.running or not self.config.enabled or self.missing:
+        if self.index_paused or self.running or not self.config.enabled or self.missing:
             return
         config = self.config
 
@@ -321,7 +352,7 @@ class SearchView(QWidget):
             )
         )
         self.status.setText("Rebuilding persistent vector index…")
-        self.track(job, running=True)
+        self.track(job, running=True, indexing=True)
 
     def read_filters(self) -> SearchFilters:
         """Read and validate structured metadata constraints independently of relevance."""
