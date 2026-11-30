@@ -39,7 +39,7 @@ Install dependencies on a connected machine first; use pip wheel bundles for off
 
 Click **Add folder** or drop a directory into the window. Use **Rescan folders** to reconcile new, modified and missing files. The main toolbar search is
 literal filename matching; the Search sidebar provides semantic and structured search. Double-click or press Enter to open a photo; wheel zooms, dragging pans,
-and arrow keys navigate all matching photos, including unloaded pages. Rotation affects the view only. Right-click to toggle a
+and arrow keys navigate all matching photos, including unloaded pages. Click **Full screen** or press F11 to toggle full screen. Escape returns to the windowed viewer. Rotation affects the view only. Right-click to toggle a
 favorite, set ratings, add album memberships or move selected photos to catalog Trash. Thumbnail size
 and theme controls are in the toolbar. Folders are monitored by default, with periodic reconciliation. Discovery and indexing run in the background with a progress bar. Cancel indexing stops after the current file; completed records remain usable.
 
@@ -49,7 +49,7 @@ Run `.venv/bin/pidx --install-desktop` to add a per-user application-menu launch
 icon and an absolute executable path. `--version` prints the version; `--smoke-test` checks startup in
 temporary storage. **File**, **View** and **Help** menus expose keyboard shortcuts and About information.
 Use Ctrl+O to add folders, Ctrl+F to open Search, Ctrl+, for settings and F1 for keyboard help. The
-Places view supports keyboard navigation and searching by city, town or region.
+Places view supports keyboard navigation and searching by city, town or region. Use the sidebar button or F9 to hide or show library navigation. pidx remembers your choice.
 
 Wheel/source and Linux AppDir/AppImage build scripts, tested base dependency constraints, an offline
 Flatpak recipe and CI are included. The base standalone build omits optional AI libraries; use the

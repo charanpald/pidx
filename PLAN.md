@@ -341,3 +341,9 @@ Enabled face and object models index automatically on startup, after successful 
 saving model settings. The toolbar's Pause AI indexing control stops both pipelines at their next
 cancellation checkpoint and retains completed work. The pause persists across restarts. Resume AI
 indexing recovers queued local jobs and runs incremental indexing for enabled models.
+
+## Viewer and navigation controls
+
+- [x] Full-screen photo viewer with F11 and Escape support.
+- [x] Collapsible library sidebar with a saved visibility preference.
+- [x] Settings dialog with grouped controls and palette-aware styling.

@@ -9,13 +9,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
-from PySide6.QtCore import QThreadPool, Signal
+from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -69,10 +70,19 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("pidx settings")
         self.resize(760, 650)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(14)
+        title = QLabel("Settings")
+        title.setObjectName("settingsTitle")
+        layout.addWidget(title)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
         general = QWidget()
-        form = QFormLayout(general)
+        general_layout = QVBoxLayout(general)
+        general_layout.setSpacing(12)
+        monitoring = QGroupBox("Folder monitoring")
+        form = QFormLayout(monitoring)
+        general_layout.addWidget(monitoring)
         self.monitor = QCheckBox("Watch library folders and reconcile periodically")
         form.addRow(self.monitor)
         self.interval = QSpinBox()
@@ -83,6 +93,9 @@ class SettingsDialog(QDialog):
         self.debounce.setRange(100, 10000)
         self.debounce.setSuffix(" ms")
         form.addRow("Filesystem debounce", self.debounce)
+        indexing = QGroupBox("Indexing")
+        form = QFormLayout(indexing)
+        general_layout.addWidget(indexing)
         self.workers = QSpinBox()
         self.workers.setRange(1, 8)
         form.addRow("General background workers", self.workers)
@@ -92,21 +105,26 @@ class SettingsDialog(QDialog):
         self.distance = QSpinBox()
         self.distance.setRange(0, 16)
         form.addRow("Similar-image Hamming distance", self.distance)
+        models = QGroupBox("Local AI models")
+        models_layout = QVBoxLayout(models)
+        general_layout.addWidget(models)
         row = QHBoxLayout()
-        face = QPushButton("Face models / CPU / GPU…")
+        face = QPushButton("Face settings…")
         face.clicked.connect(self.faceSettingsRequested.emit)
         row.addWidget(face)
-        semantic = QPushButton("Semantic models / CPU / GPU…")
+        semantic = QPushButton("Search && tag settings…")
         semantic.clicked.connect(self.semanticSettingsRequested.emit)
         row.addWidget(semantic)
-        form.addRow(row)
+        row.addStretch()
+        models_layout.addLayout(row)
         note = QLabel(
-            "Each face/semantic provider uses one serialized worker to preserve model reuse and corrections. "
-            "No telemetry, uploads or network listener. Maps are bundled and offline; model downloads remain explicit."
+            "Model downloads require your approval. Face and semantic indexing run locally."
         )
         note.setWordWrap(True)
-        form.addRow(note)
-        self.tabs.addTab(general, "Background && privacy")
+        note.setProperty("settingsHint", True)
+        models_layout.addWidget(note)
+        general_layout.addStretch()
+        self.tabs.addTab(general, "Background")
         libraries = QWidget()
         library_layout = QVBoxLayout(libraries)
         self.folders = QListWidget()
@@ -120,15 +138,18 @@ class SettingsDialog(QDialog):
         remove.clicked.connect(self.remove_folder)
         row.addWidget(remove)
         library_layout.addLayout(row)
-        library_layout.addWidget(
-            QLabel(
-                "Removing a watch keeps catalog records and original files. Use catalog Trash to hide photos."
-            )
-        )
+        note = QLabel("Removing a watch keeps catalog records and original files.")
+        note.setWordWrap(True)
+        note.setProperty("settingsHint", True)
+        library_layout.addWidget(note)
         self.tabs.addTab(libraries, "Library folders")
         self.added_folders: list[str] = []
         cache_page = QWidget()
-        cache_form = QFormLayout(cache_page)
+        cache_layout = QVBoxLayout(cache_page)
+        storage = QGroupBox("Thumbnail storage")
+        cache_layout.addWidget(storage)
+        cache_layout.addStretch()
+        cache_form = QFormLayout(storage)
         self.cache_path = QLineEdit()
         self.cache_path.setAccessibleName("Thumbnail cache directory")
         row = QHBoxLayout()
@@ -149,26 +170,31 @@ class SettingsDialog(QDialog):
             "models and originals are not part of this cache. A new cache location must be empty or already managed by pidx."
         )
         text.setWordWrap(True)
+        text.setProperty("settingsHint", True)
         cache_form.addRow(text)
         self.tabs.addTab(cache_page, "Cache")
         backups = QWidget()
-        backup_layout = QVBoxLayout(backups)
+        backup_page_layout = QVBoxLayout(backups)
+        backup_group = QGroupBox("Catalog and assets")
+        backup_page_layout.addWidget(backup_group)
+        backup_page_layout.addStretch()
+        backup_layout = QVBoxLayout(backup_group)
         self.include_models = QCheckBox("Include selected model weights in backup (can be large)")
         backup_layout.addWidget(self.include_models)
         create_backup = QPushButton("Create catalog and asset backup…")
         create_backup.clicked.connect(self.backup)
-        backup_layout.addWidget(create_backup)
+        backup_layout.addWidget(create_backup, alignment=Qt.AlignmentFlag.AlignLeft)
         restore = QPushButton("Restore backup and restart…")
         restore.clicked.connect(self.restore)
-        backup_layout.addWidget(restore)
+        backup_layout.addWidget(restore, alignment=Qt.AlignmentFlag.AlignLeft)
         note = QLabel(
             "Backups include catalog organization, face crops and embeddings. Originals, thumbnail caches "
             "and rebuildable vector snapshots are excluded. Restore is verified and staged, then applied before SQLite "
             "opens on restart. A before-restore.sqlite safety snapshot is retained; previous assets are not deleted."
         )
         note.setWordWrap(True)
+        note.setProperty("settingsHint", True)
         backup_layout.addWidget(note)
-        backup_layout.addStretch()
         self.tabs.addTab(backups, "Backup && restore")
         jobs_page = QWidget()
         jobs_layout = QVBoxLayout(jobs_page)
@@ -186,17 +212,45 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(jobs_page, "Jobs")
         self.status = QLabel("Loading settings…")
         self.status.setWordWrap(True)
+        self.status.setProperty("settingsHint", True)
         layout.addWidget(self.status)
+        footer = QHBoxLayout()
         self.cancel_operation = QPushButton("Cancel current operation")
         self.cancel_operation.clicked.connect(self.cancel)
-        self.cancel_operation.setEnabled(False)
-        layout.addWidget(self.cancel_operation)
+        self.cancel_operation.setVisible(False)
+        footer.addWidget(self.cancel_operation)
+        footer.addStretch()
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
+        footer.addWidget(self.buttons)
+        layout.addLayout(footer)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("saveSettings")
+        self.setStyleSheet(
+            """
+            QLabel#settingsTitle { font-size: 26px; font-weight: 700; }
+            QLabel[settingsHint="true"] { color: palette(placeholder-text); }
+            QTabWidget::pane { border: 1px solid palette(mid); border-radius: 8px; }
+            QTabBar::tab { padding: 8px 13px; border-bottom: 2px solid transparent; }
+            QTabBar::tab:selected { border-bottom-color: palette(highlight); font-weight: 600; }
+            QTabBar::tab:hover, QTabBar::tab:focus { background: palette(alternate-base); }
+            QGroupBox {
+                background: palette(base); border: 1px solid palette(mid); border-radius: 8px;
+                margin-top: 10px; padding: 10px; font-weight: 600;
+            }
+            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; }
+            QGroupBox QWidget { font-weight: normal; }
+            QSpinBox { min-height: 23px; min-width: 104px; max-width: 128px; }
+            QListWidget { border: 1px solid palette(mid); border-radius: 6px; padding: 4px; }
+            QListWidget::item { padding: 5px; }
+            QPushButton#saveSettings:enabled {
+                background: palette(highlight); color: palette(highlighted-text); font-weight: 600;
+            }
+            QPushButton#saveSettings:focus:enabled { border-color: palette(highlighted-text); }
+            """
+        )
         label_controls(self)
         self.reload()
 
@@ -206,7 +260,7 @@ class SettingsDialog(QDialog):
         self.running = job
         self.tabs.setEnabled(False)
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
-        self.cancel_operation.setEnabled(True)
+        self.cancel_operation.setVisible(True)
         job.signals.progress.connect(self.status.setText)
 
         def failed(message: str) -> None:
@@ -225,7 +279,7 @@ class SettingsDialog(QDialog):
                 self.running = None
             self.tabs.setEnabled(True)
             self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(not self.jobs)
-            self.cancel_operation.setEnabled(False)
+            self.cancel_operation.setVisible(False)
             if job.cancel.is_set() and not self.complete_on_finish:
                 self.status.setText(
                     "Operation cancelled; completed indexing and existing data were retained."
@@ -271,9 +325,7 @@ class SettingsDialog(QDialog):
                 self.history.addItem(
                     f"{row.kind} · {row.state} · attempt {row.attempts}\n{row.key}\n{row.message}"
                 )
-            self.status.setText(
-                "Settings loaded. Theme and thumbnail size are in the main toolbar."
-            )
+            self.status.clear()
 
         job.signals.result.connect(ready)
         self.track(job)

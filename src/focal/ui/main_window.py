@@ -102,10 +102,10 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(central)
         layout.setContentsMargins(12, 12, 24, 14)
         layout.setSpacing(24)
-        sidebar_panel = QWidget()
-        sidebar_panel.setObjectName("librarySidebar")
-        sidebar_panel.setFixedWidth(204)
-        sidebar_layout = QVBoxLayout(sidebar_panel)
+        self.sidebar_panel = QWidget()
+        self.sidebar_panel.setObjectName("librarySidebar")
+        self.sidebar_panel.setFixedWidth(204)
+        sidebar_layout = QVBoxLayout(self.sidebar_panel)
         sidebar_layout.setContentsMargins(10, 14, 10, 10)
         brand_layout = QHBoxLayout()
         brand_layout.setContentsMargins(9, 2, 0, 14)
@@ -137,11 +137,14 @@ class MainWindow(QMainWindow):
         for name in self._section_icons:
             self.sidebar.addItem(name)
         sidebar_layout.addWidget(self.sidebar)
-        layout.addWidget(sidebar_panel)
+        layout.addWidget(self.sidebar_panel)
         content = QVBoxLayout()
         content.setSpacing(14)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
+        self.sidebar_toggle = QPushButton("Hide sidebar")
+        self.sidebar_toggle.setToolTip("Toggle the library sidebar (F9)")
+        toolbar.addWidget(self.sidebar_toggle)
         self.pause_ai = QPushButton()
         self.pause_ai.setToolTip("Pause or resume background face and object indexing")
         self.pause_ai.clicked.connect(self.toggle_ai_indexing)
@@ -302,6 +305,15 @@ class MainWindow(QMainWindow):
         action(file_menu, "Add &folder…", "Ctrl+O", self.choose_folder)
         action(file_menu, "&Settings…", "Ctrl+,", self.settings_dialog)
         action(file_menu, "&Quit", "Ctrl+Q", self.close)
+        self.sidebar_action = QAction("Show &sidebar", self)
+        self.sidebar_action.setCheckable(True)
+        self.sidebar_action.setShortcut(QKeySequence("F9"))
+        view_menu.addAction(self.sidebar_action)
+        visible = self.settings.value("sidebar_visible", True, type=bool) is True
+        self.sidebar_action.setChecked(visible)
+        self.set_sidebar_visible(visible, remember=False)
+        self.sidebar_action.toggled.connect(self.set_sidebar_visible)
+        self.sidebar_toggle.clicked.connect(self.sidebar_action.toggle)
         action(view_menu, "Focus &search", "Ctrl+F", self.focus_search)
         action(view_menu, "All Photos", "Alt+1", lambda: self.sidebar.setCurrentRow(0))
         action(view_menu, "People", "Alt+2", lambda: self.sidebar.setCurrentRow(2))
@@ -336,6 +348,17 @@ class MainWindow(QMainWindow):
         self.cache_timer.start()
         if self.config.monitoring:
             self.rescan_folders()
+
+    def set_sidebar_visible(self, visible: bool, *, remember: bool = True) -> None:
+        """Restore or hide navigation without changing the active library view."""
+        if not visible and self.sidebar.hasFocus():
+            self.sidebar_toggle.setFocus()
+        self.sidebar_panel.setVisible(visible)
+        label = "Hide sidebar" if visible else "Show sidebar"
+        self.sidebar_toggle.setText(label)
+        self.sidebar_toggle.setAccessibleName(label)
+        if remember:
+            self.settings.setValue("sidebar_visible", visible)
 
     def focus_search(self) -> None:
         """Open the Search view and focus its concept input."""
@@ -682,6 +705,7 @@ class MainWindow(QMainWindow):
         )
         for row, glyph in enumerate(self._section_icons.values()):
             self.sidebar.item(row).setIcon(ui_icon(glyph, palette))
+        self.sidebar_toggle.setIcon(ui_icon("sidebar", palette))
         self.add.setIcon(ui_icon("add", palette, accent=True))
         self.empty_add.setIcon(self.add.icon())
         self.empty_icon.setPixmap(ui_icon("photos", palette).pixmap(QtCore.QSize(34, 34)))

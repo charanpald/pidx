@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
-from PySide6.QtCore import Qt, QThreadPool, QTimer
+from PySide6.QtCore import QEvent, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
@@ -57,7 +57,8 @@ class PhotoViewer(QDialog):
         browse: dict | None = None,
     ) -> None:
         """Bind filtered navigation and view controls to background original-image decoding."""
-        super().__init__(parent)
+        # Some window managers ignore fullscreen requests from native dialog windows.
+        super().__init__(parent, Qt.WindowType.Window)
         self.photos, self.position, self.store, self.pool = photos, position, store, pool
         self.browse = browse
         self.current: Photo | None = None
@@ -93,6 +94,10 @@ class PhotoViewer(QDialog):
             button = QPushButton(ui_icon(glyph, self.palette()), title)
             button.clicked.connect(callback)
             toolbar.addWidget(button)
+        self.fullscreen_button = QPushButton(ui_icon("fullscreen", self.palette()), "Full screen")
+        self.fullscreen_button.setToolTip("Toggle full screen (F11)")
+        self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
+        toolbar.addWidget(self.fullscreen_button)
         self.favorite_button = QPushButton(ui_icon("star", self.palette()), "Favorite")
         self.favorite_button.setEnabled(False)
         self.favorite_button.clicked.connect(self.favorite)
@@ -102,7 +107,28 @@ class PhotoViewer(QDialog):
         layout.addWidget(self.canvas, 1)
         QShortcut(QKeySequence("Right"), self, lambda: self.navigate(1))
         QShortcut(QKeySequence("Left"), self, lambda: self.navigate(-1))
+        QShortcut(QKeySequence("F11"), self, self.toggle_fullscreen)
         self.load()
+
+    def toggle_fullscreen(self) -> None:
+        """Toggle full screen while preserving the viewer's other window state flags."""
+        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
+
+    def changeEvent(self, event: QEvent) -> None:
+        """Update the toolbar label when Qt reports a window state change."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.fullscreen_button.setText(
+                "Exit full screen" if self.isFullScreen() else "Full screen"
+            )
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        """Return from full screen on Escape before allowing Escape to close the viewer."""
+        if event.key() == Qt.Key.Key_Escape and self.isFullScreen():
+            self.toggle_fullscreen()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def show_favorite(self, favorite: bool) -> None:
         """Show the current catalog favorite state with a filled star and accessible label."""

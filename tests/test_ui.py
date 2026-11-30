@@ -54,7 +54,7 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     viewer.show()
     qtbot.waitUntil(lambda: len(viewer.scene.items()) == 1)
     buttons = viewer.findChildren(QtWidgets.QPushButton)
-    buttons[-2].click()
+    next(button for button in buttons if button.text() == "Rotate view").click()
     viewer.favorite_button.click()
     qtbot.waitUntil(lambda: bool(store.page(favorites=True)))
     qtbot.waitUntil(lambda: not viewer.jobs)
@@ -68,6 +68,7 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
         "Fit",
         "1:1",
         "Rotate view",
+        "Full screen",
         "Favorite",
     ]
     assert len(store.page(favorites=True)) == 1
@@ -77,6 +78,92 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     # Cleanup
     viewer.close()
     qtbot.waitUntil(lambda: window.pool.activeThreadCount() == 0)
+    window.close()
+
+
+def test_viewer_fullscreen_controls(qtbot: QtBot, tmp_path: Path) -> None:
+    """Expand a parented viewer to screen size and restore its windowed geometry."""
+
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 1)
+    store = Store(tmp_path / "library.sqlite")
+    scan(store, root, tmp_path / "cache", threading.Event())
+    parent = QtWidgets.QMainWindow()
+    parent.show()
+    pool = QThreadPool()
+    viewer = PhotoViewer(store.page(), 0, store, pool, parent)
+    qtbot.addWidget(parent)
+    viewer.resize(520, 400)
+    viewer.show()
+    qtbot.waitUntil(lambda: viewer.current is not None and not viewer.jobs)
+    windowed_size = viewer.size()
+    screen_size = viewer.screen().geometry().size()
+
+    # Act
+    viewer.fullscreen_button.click()
+
+    # Assert
+    assert viewer.windowType() == QtCore.Qt.WindowType.Window
+    qtbot.waitUntil(lambda: viewer.isFullScreen() and viewer.size() == screen_size)
+    assert viewer.fullscreen_button.text() == "Exit full screen"
+
+    # Act
+    qtbot.keyClick(viewer.canvas, QtCore.Qt.Key.Key_Escape)
+
+    # Assert
+    qtbot.waitUntil(lambda: not viewer.isFullScreen() and viewer.size() == windowed_size)
+    assert viewer.isVisible()
+    assert viewer.fullscreen_button.text() == "Full screen"
+
+    # Act
+    qtbot.keyClick(viewer, QtCore.Qt.Key.Key_F11)
+
+    # Assert
+    qtbot.waitUntil(lambda: viewer.isFullScreen() and viewer.size() == screen_size)
+
+    # Cleanup
+    viewer.close()
+    parent.close()
+    pool.waitForDone()
+
+
+def test_sidebar_toggle_preserves_current_view(qtbot: QtBot, tmp_path: Path) -> None:
+    """Keep the current section while collapsing and restoring the sidebar."""
+
+    # Arrange
+    window = MainWindow(Store(tmp_path / "library.sqlite"), tmp_path / "cache")
+    window.settings = QtCore.QSettings(
+        str(tmp_path / "preferences.ini"), QtCore.QSettings.Format.IniFormat
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.sidebar_action.setChecked(True)
+    window.sidebar.setCurrentRow(3)
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+
+    # Act
+    window.sidebar_toggle.click()
+
+    # Assert
+    assert window.sidebar_panel.isHidden()
+    assert window.sidebar_toggle.text() == "Show sidebar"
+    assert not window.sidebar_action.isChecked()
+    assert window.showing_search
+    assert window.settings.value("sidebar_visible", type=bool) is False
+
+    # Act
+    qtbot.keyClick(window, QtCore.Qt.Key.Key_F9)
+
+    # Assert
+    assert window.sidebar_panel.isVisible()
+    assert window.sidebar.currentRow() == 3
+    assert window.sidebar_action.isChecked()
+    assert window.settings.value("sidebar_visible", type=bool) is True
+
+    # Cleanup
+    qtbot.waitUntil(lambda: not window.tasks and window.pool.activeThreadCount() == 0)
     window.close()
 
 

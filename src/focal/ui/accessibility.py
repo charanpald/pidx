@@ -37,6 +37,7 @@ SHORTCUTS = (
     ("All Photos", "Alt+1"),
     ("People", "Alt+2"),
     ("Search", "Alt+3"),
+    ("Toggle library sidebar", "F9"),
     ("Keyboard help", "F1"),
     ("Quit", "Ctrl+Q"),
 )
@@ -46,6 +47,7 @@ def shortcut_text() -> str:
     """Describe the supported application, grid, and viewer keyboard shortcuts."""
     return "\n".join(f"{QKeySequence(key).toString()}: {label}" for label, key in SHORTCUTS) + (
         "\n\nPhoto grid: arrows to move, Enter to open, Ctrl/Shift to select.\n"
-        "Viewer: Left/Right for previous/next; Escape closes; wheel zooms; drag pans.\n"
+        "Viewer: Left/Right for previous/next; F11 toggles full screen; Escape exits full screen or closes.\n"
+        "Wheel zooms; drag pans.\n"
         "Tab/Shift+Tab moves between controls; Space activates the focused button."
     )
