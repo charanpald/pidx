@@ -46,6 +46,7 @@ from focal.ui.autotags_view import AutotagsView
 from focal.ui.collections_view import CollectionsView
 from focal.ui.explore_view import ExploreView
 from focal.ui.icons import ui_icon
+from focal.ui.index_progress import IndexProgress
 from focal.ui.people_view import PeopleView
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
 from focal.ui.photo_viewer import PhotoViewer
@@ -250,6 +251,12 @@ class MainWindow(QMainWindow):
         for collection in self.collections.values():
             collection.changed.connect(self.library_changed)
         self.model.totalChanged.connect(self.update_count)
+        self.face_progress = IndexProgress("Face indexing")
+        self.object_progress = IndexProgress("Object indexing")
+        self.people_view.indexingStarted.connect(self.face_progress.track)
+        self.search_view.indexingStarted.connect(self.object_progress.track)
+        content.addWidget(self.face_progress)
+        content.addWidget(self.object_progress)
         self.progress = QProgressBar()
         self.progress.setVisible(False)
         content.addWidget(self.progress)

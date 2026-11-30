@@ -70,12 +70,15 @@ class SemanticService:
         config: SemanticConfig,
         cancel: threading.Event,
         progress: Callable[[str], None] = lambda _: None,
+        *,
+        photo_progress: Callable[[str, int, int], None] | None = None,
     ) -> tuple[int, int]:
         """Index current photos with a paired local provider and versioned external embeddings.
 
         Return ``(processed, errors)`` and reuse compatible cached vectors. Protect manual tags
         and accepted/rejected decisions while refreshing unreviewed suggestions. Cancellation
         retains completed per-photo work and does not publish a partial vector generation.
+        The optional progress callback reports the phase, checked photos, and initial total.
         """
         self.assets.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.assets.chmod(0o700)
@@ -92,7 +95,15 @@ class SemanticService:
         signature = config.tag_signature()
         done = errors = last_id = checked = 0
         with self.store.session() as session:
-            upper = session.scalar(select(func.max(Photo.id))) or 0
+            upper_bound, total = session.execute(
+                select(func.max(Photo.id), func.count()).where(
+                    Photo.missing.is_(False), Photo.trashed.is_(False)
+                )
+            ).one()
+        upper = upper_bound or 0
+        visited = 0
+        if photo_progress is not None:
+            photo_progress("Checking photos", 0, total)
         while not cancel.is_set():
             with self.store.session() as session:
                 photos = list(
@@ -221,6 +232,12 @@ class SemanticService:
                     log.exception("Semantic indexing failed for %s", photo.path)
                     progress(f"Semantic error: {photo.filename} (see application log)")
                 finally:
+                    if not cancel.is_set():
+                        visited += 1
+                        if photo_progress is not None and (
+                            visited <= 20 or visited % 16 == 0 or visited == total
+                        ):
+                            photo_progress("Checking photos", visited, total)
                     remove = obsolete if committed else new_path
                     if remove is not None and remove.parent == self.assets:
                         try:
@@ -228,6 +245,8 @@ class SemanticService:
                         except OSError:
                             log.warning("Could not remove obsolete semantic asset %s", remove)
         if not cancel.is_set():
+            if photo_progress is not None:
+                photo_progress("Building vector index", 0, 0)
             progress("Building persistent vector index…")
             self.vector_index(provider.model_id).ensure(
                 lambda: self.records(provider.model_id), cancel

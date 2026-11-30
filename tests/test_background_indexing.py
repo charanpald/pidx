@@ -80,9 +80,12 @@ def test_indexing_starts_automatically_and_resumes_after_restart(
         provider: FaceProvider,
         cancel: threading.Event,
         progress: Callable[[str], None],
+        *,
+        photo_progress: Callable[[str, int, int], None],
     ) -> tuple[int, int]:
         """Wait at a synthetic inference checkpoint until the first face pass pauses."""
         if not face_started.is_set():
+            photo_progress("Checking photos", 2, 5)
             face_started.set()
             cancel.wait(5)
         return 0, 0
@@ -93,9 +96,12 @@ def test_indexing_starts_automatically_and_resumes_after_restart(
         config: SemanticConfig,
         cancel: threading.Event,
         progress: Callable[[str], None],
+        *,
+        photo_progress: Callable[[str, int, int], None],
     ) -> tuple[int, int]:
         """Wait at a synthetic inference checkpoint until the first object pass pauses."""
         if not object_started.is_set():
+            photo_progress("Checking photos", 3, 8)
             object_started.set()
             cancel.wait(5)
         return 0, 0
@@ -112,6 +118,17 @@ def test_indexing_starts_automatically_and_resumes_after_restart(
     # Act
     window.show()
     qtbot.waitUntil(lambda: face_started.is_set() and object_started.is_set())
+    qtbot.waitUntil(
+        lambda: window.face_progress.bar.value() == 2 and window.object_progress.bar.value() == 3
+    )
+
+    # Assert
+    assert window.face_progress.isVisible()
+    assert window.face_progress.bar.maximum() == 5
+    assert window.object_progress.isVisible()
+    assert window.object_progress.bar.maximum() == 8
+
+    # Act
     window.pause_ai.click()
     qtbot.waitUntil(
         lambda: window.people_view.running is None and window.search_view.index_job is None
@@ -120,6 +137,8 @@ def test_indexing_starts_automatically_and_resumes_after_restart(
 
     # Assert
     assert set(queued) == {"faces", "semantic_index"}
+    assert window.face_progress.isHidden()
+    assert window.object_progress.isHidden()
     assert window.pause_ai.text() == "Resume AI indexing"
     assert not window.people_view.index_button.isEnabled()
     assert not window.search_view.index_button.isEnabled()

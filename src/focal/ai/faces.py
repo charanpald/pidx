@@ -49,7 +49,7 @@ def visible_faces() -> tuple[ColumnElement[bool], ...]:
 
 @dataclass(frozen=True)
 class PersonCard:
-    """Present an identity and its count of distinct photos with a valid match."""
+    """Present an identity and its matching photo or face count."""
 
     id: int
     name: str
@@ -80,17 +80,23 @@ class FaceService:
         self.assets = assets or Path(str(store.engine.url.database)).parent / "faces"
 
     def people(
-        self, offset: int = 0, limit: int = 100, include_ignored: bool = False
+        self,
+        offset: int = 0,
+        limit: int = 100,
+        include_ignored: bool = False,
+        *,
+        by_face_count: bool = False,
     ) -> list[PersonCard]:
-        """Page supported identities by distinct visible photos, with stable ID ties."""
-        photo_count = func.count(Face.photo_id.distinct()).filter(Face.ignored.is_(False))
+        """Page identities by non-ignored faces or distinct matching photos, highest first."""
+        counted = Face.id if by_face_count else Face.photo_id.distinct()
+        match_count = func.count(counted).filter(Face.ignored.is_(False))
         statement = (
-            select(Person.id, Person.name, photo_count)
+            select(Person.id, Person.name, match_count)
             .join(Face, Face.person_id == Person.id)
             .join(Photo, Photo.id == Face.photo_id)
             .where(*visible_faces(), Person.merged_into.is_(None))
             .group_by(Person.id)
-            .order_by(photo_count.desc(), Person.id)
+            .order_by(match_count.desc(), Person.id)
             .offset(offset)
             .limit(limit)
         )
@@ -111,8 +117,10 @@ class FaceService:
         offset: int = 0,
         limit: int = 100,
         include_ignored: bool = False,
+        *,
+        newest_first: bool = False,
     ) -> list[FaceCard]:
-        """Page current detections with derived small-group suppression and explicit review overrides."""
+        """Page current detections in ID or capture order, with optional hidden-group review."""
         supported = Face.person_id.in_(supported_people(self.store.minimum_faces()))
         statement = (
             select(Face, Person.name, supported)
@@ -126,6 +134,8 @@ class FaceService:
             statement = statement.where(Face.photo_id == photo_id)
         if not include_ignored:
             statement = statement.where(Face.ignored.is_(False), supported)
+        if newest_first:
+            statement = statement.order_by(Photo.capture.desc(), Photo.id)
         statement = statement.order_by(Face.id).offset(offset).limit(limit)
         with self.store.session() as session:
             return [
@@ -229,17 +239,28 @@ class FaceService:
         provider: FaceProvider,
         cancel: threading.Event,
         progress: Callable[[str], None] = lambda _: None,
+        *,
+        photo_progress: Callable[[str, int, int], None] | None = None,
     ) -> tuple[int, int]:
         """Infer current photos with an injected local provider and checksum-specific caching.
 
         Return ``(indexed, errors)``. Keep embeddings and crops in private external storage and
         preserve compatible manual corrections; originals are read-only and weights never download.
+        The optional progress callback reports the phase, checked photos, and initial total.
         """
         self.assets.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.assets.chmod(0o700)
         done = errors = last_id = 0
         with self.store.session() as session:
-            upper_id = session.scalar(select(func.max(Photo.id))) or 0
+            upper_bound, total = session.execute(
+                select(func.max(Photo.id), func.count()).where(
+                    Photo.missing.is_(False), Photo.trashed.is_(False)
+                )
+            ).one()
+        upper_id = upper_bound or 0
+        checked = 0
+        if photo_progress is not None:
+            photo_progress("Checking photos", 0, total)
         while not cancel.is_set():
             with self.store.session() as session:
                 batch = list(
@@ -299,6 +320,13 @@ class FaceService:
                     errors += 1
                     log.exception("Face indexing failed for %s", photo.path)
                     progress(f"Face indexing error: {photo.filename} (see application log)")
+                finally:
+                    if not cancel.is_set():
+                        checked += 1
+                        if photo_progress is not None and (
+                            checked <= 20 or checked % 16 == 0 or checked == total
+                        ):
+                            photo_progress("Checking photos", checked, total)
         return done, errors
 
     def _activate(self, photo: Photo, model_id: str) -> None:

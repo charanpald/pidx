@@ -24,6 +24,7 @@ class Signals(QObject):
 
     progress = Signal(str)
     detail = Signal(object)
+    indexing = Signal(str, int, int)
     result = Signal(object)
     error = Signal(str)
     finished = Signal()

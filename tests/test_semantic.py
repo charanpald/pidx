@@ -94,11 +94,22 @@ def test_index_normalized_persistent_search_and_offline_reopen(
     assert [hit.score for hit in hits[:2]] == pytest.approx([1, 1])
     assert hits[2].score == pytest.approx(0)
 
+    # Arrange
+    updates: list[tuple[str, int, int]] = []
+
+    def record_progress(phase: str, checked: int, total: int) -> None:
+        """Retain structured progress for a fully cached run."""
+        updates.append((phase, checked, total))
+
     # Act
-    index_result_2 = service.index(provider, config(), threading.Event())
+    index_result_2 = service.index(
+        provider, config(), threading.Event(), photo_progress=record_progress
+    )
 
     # Assert
     assert index_result_2 == (0, 0)
+    assert updates[:5] == [("Checking photos", checked, 4) for checked in range(5)]
+    assert updates[5:] == [("Building vector index", 0, 0)]
     assert provider.images == 4
 
     # Arrange

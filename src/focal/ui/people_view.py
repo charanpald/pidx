@@ -53,7 +53,7 @@ FACE_PHOTO_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class PersonNameDelegate(QStyledItemDelegate):
-    """Edit the name in its list row and leave the photo count as display-only text."""
+    """Edit the name in its list row and leave the face count as display-only text."""
 
     renamed = Signal(int, str)
 
@@ -83,6 +83,7 @@ class PeopleView(QWidget):
     browsePerson = Signal(int, str)
     openFacePhoto = Signal(int)
     changed = Signal()
+    indexingStarted = Signal(object)
 
     def __init__(
         self,
@@ -142,7 +143,7 @@ class PeopleView(QWidget):
         body = QHBoxLayout()
         left = QVBoxLayout()
         self.people = QListWidget()
-        self.people.setAccessibleName("People by photo count")
+        self.people.setAccessibleName("People by face count")
         self.people.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         delegate = PersonNameDelegate(self.people)
         delegate.renamed.connect(self.save_name)
@@ -318,11 +319,16 @@ class PeopleView(QWidget):
         ) -> tuple[int, int, int]:
             """Perform the local operation while reporting progress and honoring cancellation."""
             if regroup:
+                report_photos("Grouping faces", 0, 0)
                 return 0, 0, self.service.cluster(config.similarity, cancel, progress, regroup=True)
             if self.provider is None or self.provider_config != config:
                 self.provider = self.provider_factory(config)
                 self.provider_config = config
-            indexed, errors = self.service.index(self.provider, cancel, progress)
+            indexed, errors = self.service.index(
+                self.provider, cancel, progress, photo_progress=report_photos
+            )
+            if not cancel.is_set():
+                report_photos("Grouping faces", 0, 0)
             grouped = self.service.cluster(config.similarity, cancel, progress)
             return indexed, errors, grouped
 
@@ -340,6 +346,7 @@ class PeopleView(QWidget):
             )
 
         job = Job(execute)
+        report_photos = job.signals.indexing.emit
         self.running = job
         self.status.setText("Loading local models / processing faces…")
         job.signals.progress.connect(self.status.setText)
@@ -364,6 +371,7 @@ class PeopleView(QWidget):
                 self.pending_index = False
                 self.start_index()
 
+        self.indexingStarted.emit(job)
         job.signals.finished.connect(finished)
         self.submit(job, mutation=True, background=True)
 
@@ -404,8 +412,10 @@ class PeopleView(QWidget):
         include_ignored = self.show_ignored_groups.isChecked()
 
         def read(cancel: threading.Event, progress: Callable[[str], None]) -> list[PersonCard]:
-            """Read identities and photo counts off the GUI thread."""
-            return self.service.people(offset, LIMIT + 1, include_ignored=include_ignored)
+            """Read identities and face counts off the GUI thread."""
+            return self.service.people(
+                offset, LIMIT + 1, include_ignored=include_ignored, by_face_count=True
+            )
 
         job = Job(read)
 
@@ -479,7 +489,11 @@ class PeopleView(QWidget):
         ) -> tuple[list[FaceCard], list[QImage]]:
             """Load the requested records or image data outside the GUI thread."""
             cards = self.service.faces(
-                person_id=person.id, offset=offset, limit=LIMIT + 1, include_ignored=include
+                person_id=person.id,
+                offset=offset,
+                limit=LIMIT + 1,
+                include_ignored=include,
+                newest_first=True,
             )
             return cards, [QImage(card.thumbnail) for card in cards[:LIMIT]]
 

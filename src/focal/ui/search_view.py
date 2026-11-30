@@ -50,6 +50,7 @@ class SearchView(QWidget):
 
     tagsChanged = Signal()
     configurationChanged = Signal()
+    indexingStarted = Signal(object)
 
     def __init__(
         self,
@@ -328,7 +329,11 @@ class SearchView(QWidget):
                     {},
                     cancel,
                     lambda report: self.service.index(
-                        self.get_provider(config), config, cancel, report
+                        self.get_provider(config),
+                        config,
+                        cancel,
+                        report,
+                        photo_progress=report_photos,
                     ),
                     progress,
                 )
@@ -336,6 +341,7 @@ class SearchView(QWidget):
                 return None
 
         job = Job(execute)
+        report_photos = job.signals.indexing.emit
         job.signals.progress.connect(self.status.setText)
         job.signals.result.connect(
             lambda result: self.status.setText(
@@ -348,6 +354,7 @@ class SearchView(QWidget):
         )
         job.signals.finished.connect(self.tagsChanged.emit)
         self.status.setText("Loading the local model / indexing images…")
+        self.indexingStarted.emit(job)
         self.track(job, running=True, indexing=True)
 
     def rebuild(self) -> None:
@@ -359,6 +366,7 @@ class SearchView(QWidget):
         def execute(cancel: threading.Event, progress: Callable[[str], None]) -> bool:
             """Perform the requested cancellable operation in a background worker."""
             try:
+                report_photos("Building vector index", 0, 0)
                 JobJournal(self.service.store).execute(
                     "semantic_rebuild",
                     "library",
@@ -372,12 +380,14 @@ class SearchView(QWidget):
                 return False
 
         job = Job(execute)
+        report_photos = job.signals.indexing.emit
         job.signals.result.connect(
             lambda result: self.status.setText(
                 "Vector index rebuilt from stored embeddings." if result else "Rebuild cancelled."
             )
         )
         self.status.setText("Rebuilding persistent vector index…")
+        self.indexingStarted.emit(job)
         self.track(job, running=True, indexing=True)
 
     def read_filters(self) -> SearchFilters:

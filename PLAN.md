@@ -39,7 +39,7 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Background detection/aligned embeddings; normalized boxes, private external embeddings and face crops.
 - [x] Model fingerprinting, checksum-specific caching including zero-face results, corruption repair and retry.
 - [x] Automatic normalized-cosine grouping into anonymous people; no automatic real-world naming.
-- [x] Paginated People list sorted by distinct photo count, inline renaming, and face review and corrections.
+- [x] Paginated People list sorted by face count, with face thumbnails sorted by descending capture date, inline renaming, and face review and corrections.
 - [x] Double-click a face thumbnail to open its original in the full photo viewer.
 - [x] Persistent locks/rejections preserved during regrouping and same-version asset regeneration.
 - [x] Person-filtered virtual photo browsing.
@@ -341,6 +341,9 @@ Enabled face and object models index automatically on startup, after successful 
 saving model settings. The toolbar's Pause AI indexing control stops both pipelines at their next
 cancellation checkpoint and retains completed work. The pause persists across restarts. Resume AI
 indexing recovers queued local jobs and runs incremental indexing for enabled models.
+
+The main window shows separate AI progress bars for face and object indexing, including cached
+photo checks. Model preparation, face grouping and vector-index builds show activity indicators.
 
 ## Viewer and navigation controls
 

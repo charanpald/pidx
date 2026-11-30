@@ -103,8 +103,8 @@ group visible. Automatic suppression does not delete detections or modify origin
 
 ## Review and correct people
 
-People and face thumbnails are paginated in groups of 100. People are listed by photo count, highest
-first. Each photo with a current, non-ignored match counts once. Hover over a name to see its ID.
+People and face thumbnails are paginated in groups of 100. The People sidebar lists the most faces first and displays the number of current, non-ignored
+detections per person. Face thumbnails appear in descending photo capture-date order. Hover over a name to see its ID.
 Select one or more face thumbnails to use the correction controls. Double-click a face thumbnail to
 open its full photo.
 

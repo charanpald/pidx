@@ -10,14 +10,16 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLineEdit
 from pytestqt.qtbot import QtBot
+from sqlalchemy import inspect
 from test_core import dataset
 from test_faces import FakeProvider
 
 from focal.ai.faces import FaceService
 from focal.ai.models import FaceConfig, save_config
 from focal.core.scanner import scan
-from focal.database.store import Store
+from focal.database.store import Face, Photo, Store
 from focal.ui.face_settings import FaceSettings
+from focal.ui.index_progress import IndexProgress
 from focal.ui.main_window import MainWindow
 from focal.ui.people_view import PeopleView
 from focal.ui.photo_viewer import PhotoViewer
@@ -53,13 +55,20 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
 
     # Arrange
     view.config_ready(replace(FaceConfig(minimum_faces=1), enabled=True))
+    progress = IndexProgress("Face indexing")
+    qtbot.addWidget(progress)
+    view.indexingStarted.connect(progress.track)
 
     # Act
     view.start_index()
+    shown_during_work = progress.isVisible()
     qtbot.waitUntil(lambda: view.running is None and view.people.count() == 2, timeout=5000)
     qtbot.waitUntil(lambda: view.faces.count() == 3)
 
     # Assert
+    assert shown_during_work
+    assert progress.isHidden()
+    assert progress.label.text() == "Face indexing · Grouping faces"
     assert "Suggested" in view.faces.item(0).text()
     assert [view.people.item(i).text() for i in range(2)] == [
         f"Person {card.id} ({count})"
@@ -123,6 +132,53 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
 
     # Cleanup
     view.close()
+
+
+def test_people_sort_by_face_count_and_thumbnails_by_capture_date(
+    qtbot: QtBot, tmp_path: Path
+) -> None:
+    """Count multiple detections per photo and show the selected person's latest capture first."""
+
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 5)
+    store = Store(tmp_path / "db")
+    save_config(store, FaceConfig(minimum_faces=1))
+    scan(store, root, tmp_path / "cache", threading.Event())
+    service = FaceService(store)
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    large, small = service.people()
+    older, newer = service.faces(person_id=small.id)
+    latest = service.faces(person_id=large.id)[0]
+    with store.session.begin() as session:
+        session.get_one(Photo, latest.photo_id).capture = "2026-04-12T10:20:30"
+        session.get_one(Photo, newer.photo_id).capture = "2025-04-12T10:20:30"
+        source = session.get_one(Face, older.id)
+        fields = {
+            column.key: getattr(source, column.key)
+            for column in inspect(Face).column_attrs
+            if column.key not in {"id", "ordinal"}
+        }
+        for ordinal in (10, 11):
+            session.add(Face(**fields, ordinal=ordinal))
+    view = PeopleView(service)
+    qtbot.addWidget(view)
+
+    # Act
+    view.show()
+    view.reload()
+    qtbot.waitUntil(lambda: len(view.people_records) == 2 and view.faces.count() == 4)
+    face_ids = [view.faces.item(i).data(Qt.ItemDataRole.UserRole) for i in range(4)]
+
+    # Assert
+    assert large.count > small.count
+    assert [(card.id, card.count) for card in view.people_records] == [(small.id, 4), (large.id, 3)]
+    assert face_ids[:2] == [newer.id, older.id]
+
+    # Cleanup
+    view.close()
+    view.pool.waitForDone()
 
 
 def test_people_photos_filter_and_viewer(

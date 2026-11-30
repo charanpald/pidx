@@ -103,11 +103,19 @@ def test_index_cluster_and_cache(
         assert face.model_id == provider.model_id
         assert Path(face.embedding_path).stat().st_mode & 0o077 == 0
 
+    # Arrange
+    updates: list[tuple[str, int, int]] = []
+
+    def record_progress(phase: str, checked: int, total: int) -> None:
+        """Retain structured progress for a fully cached run."""
+        updates.append((phase, checked, total))
+
     # Act
-    index_result_2 = service.index(provider, threading.Event())
+    index_result_2 = service.index(provider, threading.Event(), photo_progress=record_progress)
 
     # Assert
     assert index_result_2 == (0, 0)
+    assert updates[:5] == [("Checking photos", checked, 4) for checked in range(5)]
     assert provider.calls == 4
 
     # Act
