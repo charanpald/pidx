@@ -128,10 +128,10 @@ def test_albums_rating_timeline_trash_are_non_destructive(
     assert all(path.read_bytes() == content for path, content in before.items())
 
 
-def test_trash_hides_faces_semantic_and_map_but_restores_corrections(
+def test_trash_hides_faces_semantic_and_places_but_restores_corrections(
     library: tuple[Store, LibraryService, Path, Path],
 ) -> None:
-    """Verify trash hides faces semantic and map but restores corrections."""
+    """Verify trash hides faces semantic and places but restores corrections."""
 
     # Arrange
     store, service, _, _ = library
@@ -151,7 +151,7 @@ def test_trash_hides_faces_semantic_and_map_but_restores_corrections(
         photo.latitude, photo.longitude = 51.5, -0.1
 
     # Assert
-    assert PlacesService(store).clusters((-90, -180, 90, 180), 5)[0].count == 1
+    assert PlacesService(store).groups()[0].count == 1
 
     # Arrange
     before = store.count(person_id=alice.id)
@@ -163,7 +163,7 @@ def test_trash_hides_faces_semantic_and_map_but_restores_corrections(
     assert store.count(person_id=alice.id) == before - 1
     assert not faces.faces(photo_id=face.photo_id)
     assert len(semantic.search(FakeCLIP(), "beach", SearchFilters(), threading.Event())) == 3
-    assert not PlacesService(store).clusters((-90, -180, 90, 180), 5)
+    assert not PlacesService(store).groups()
 
     # Act
     service.trash([face.photo_id], False)
@@ -329,8 +329,10 @@ def test_scanner_skips_managed_cache_and_data_inside_library(tmp_path: Path) -> 
         scan(store, cache, cache, threading.Event())
 
 
-def test_gps_coordinates_and_map_filter(library: tuple[Store, LibraryService, Path, Path]) -> None:
-    """Verify gps coordinates and map filter."""
+def test_gps_coordinates_and_place_filter(
+    library: tuple[Store, LibraryService, Path, Path],
+) -> None:
+    """Verify GPS coordinates and locality filtering."""
 
     # Arrange
     store, _, _, _ = library
@@ -361,17 +363,25 @@ def test_gps_coordinates_and_map_filter(library: tuple[Store, LibraryService, Pa
     with store.session.begin() as session:
         photos = list(session.scalars(select(Photo).order_by(Photo.id)))
         for photo, (lat, lon) in zip(
-            photos, [(51.5, -0.1), (51.51, -0.11), (-30.0, 179.0), (-30.0, -179.0)], strict=True
+            photos,
+            [(51.50853, -0.12574), (51.51, -0.11), (-30.0, 179.0), (-30.0, -179.0)],
+            strict=True,
         ):
             photo.latitude, photo.longitude = lat, lon
 
     # Act
-    clusters = PlacesService(store).clusters((50, -1, 52, 1), 1)
+    groups = PlacesService(store).groups()
+    london = store.page(filters=SearchFilters(place_id=2643743))
+    outlying = store.count(filters=SearchFilters(place_id=0))
+    across_dateline = store.count(filters=SearchFilters(geo_bounds=(-31, 178, -29, -178)))
 
     # Assert
-    assert len(clusters) == 1 and clusters[0].count == 2
-    assert store.count(filters=SearchFilters(geo_bounds=clusters[0].bounds)) == 2
-    assert store.count(filters=SearchFilters(geo_bounds=(-31, 178, -29, -178))) == 2
+    assert [(group.name, group.country, group.count) for group in groups] == [
+        ("London, England", "GB", 2),
+        ("Outlying locations", "", 2),
+    ]
+    assert {photo.id for photo in london} == {photo.id for photo in photos[:2]}
+    assert outlying == across_dateline == 2
 
 
 def test_application_settings_validate_and_persist(

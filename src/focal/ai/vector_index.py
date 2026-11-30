@@ -299,3 +299,23 @@ class VectorIndex:
                 elif entry > heap[0]:
                     heapq.heapreplace(heap, entry)
         return [SearchHit(-pid, score) for score, pid in sorted(heap, reverse=True)]
+
+    def vectors_for(self, ids: set[int], cancel: threading.Event) -> dict[int, tuple[float, ...]]:
+        """Read requested vectors from the currently verified snapshot for reranking."""
+        vectors: dict[int, tuple[float, ...]] = {}
+        if not ids or self.directory is None:
+            return vectors
+        if self.loaded is not None:
+            for photo_id in ids:
+                check_cancel(cancel)
+                vectors[photo_id] = normalize(self.loaded.reconstruct(photo_id).tolist())
+            return vectors
+        with (self.directory / "vectors.jsonl").open() as stream:
+            for line in stream:
+                check_cancel(cancel)
+                photo_id, vector = json.loads(line)
+                if photo_id in ids:
+                    vectors[photo_id] = tuple(vector)
+                    if len(vectors) == len(ids):
+                        break
+        return vectors

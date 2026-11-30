@@ -166,47 +166,61 @@ def test_keyboard_navigation_and_accessible_names(
     qtbot.waitUntil(lambda: not window.isVisible())
 
 
-def test_map_locations_can_be_browsed_with_keyboard(qtbot: QtBot, tmp_path: Path) -> None:
-    """Verify map locations can be browsed with keyboard."""
+def test_places_search_and_keyboard_navigation(qtbot: QtBot, tmp_path: Path) -> None:
+    """Filter the city picker and browse its photos with the keyboard."""
 
     # Arrange
     root = tmp_path / "photos"
-    dataset(root, 1)
+    dataset(root, 3)
     store = Store(tmp_path / "db")
-
-    # Act
     scan(store, root, tmp_path / "cache", __import__("threading").Event())
     with store.session.begin() as session:
-        photo = session.scalars(select(Photo)).one()
-        photo.latitude, photo.longitude = 51.5, -0.1
+        first, second, _ = session.scalars(select(Photo).order_by(Photo.id)).all()
+        first.latitude, first.longitude = 51.50853, -0.12574
+        second.latitude, second.longitude = -33.86785, 151.20732
+        selected_photo_id = second.id
     pool = QThreadPool()
     view = PlacesView(store, pool, pool)
     qtbot.addWidget(view)
     view.show()
-    qtbot.waitUntil(lambda: not view.jobs and view.locations.count() == 1)
+
+    # Act
+    view.reload()
+    qtbot.waitUntil(
+        lambda: not view.jobs and view.locations.topLevelItemCount() == 3 and view.model.total == 2
+    )
+    australia, uk = view.locations.topLevelItem(1), view.locations.topLevelItem(2)
 
     # Assert
-    assert view.locations.accessibleName() == "Location groups"
+    assert view.locations.accessibleName() == "Photo places"
+    assert australia is not None and australia.text(0) == "Australia (1)"
+    assert uk is not None and uk.text(0) == "United Kingdom (1)"
+    assert australia.childCount() == uk.childCount() == 1
+    assert not australia.isExpanded()
 
-    # Arrange
-    view.locations.setFocus()
+    # Act
+    qtbot.keyClicks(view.search, "Sydney")
     qtbot.keyClick(view.locations, Qt.Key.Key_Down)
+    qtbot.keyClick(view.locations, Qt.Key.Key_Right)
     qtbot.waitUntil(lambda: view.model.total == 1)
-    before = view.canvas.transform().m11()
-
-    # Act
-    qtbot.keyClick(view.canvas, Qt.Key.Key_Plus)
+    selected = view.model.photo_at(0)
+    item = view.locations.currentItem()
 
     # Assert
-    assert view.canvas.transform().m11() > before
+    assert uk.isHidden()
+    assert australia.isExpanded()
+    assert item is not None and item.parent() == australia
+    assert item.text(0) == "Sydney, New South Wales (1)"
+    assert selected is not None and selected.id == selected_photo_id
 
     # Act
-    qtbot.keyClick(view.canvas, Qt.Key.Key_Home)
+    qtbot.keyClick(view.locations, Qt.Key.Key_Home)
+    qtbot.waitUntil(lambda: view.model.total == 2)
 
     # Assert
-    assert not view.canvas.user_zoomed
+    assert view.title.text() == "All geotagged photos"
 
-    # Act / Assert
+    # Cleanup
     view.shutdown()
     qtbot.waitUntil(lambda: not view.jobs)
     pool.waitForDone()

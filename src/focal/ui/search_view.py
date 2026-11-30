@@ -6,6 +6,7 @@ import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import CancelledError
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
@@ -27,10 +28,12 @@ from focal.ai.embeddings import (
     EmbeddingProvider,
     OpenCLIPProvider,
     SemanticConfig,
+    SemanticCUDAUnavailable,
     load_semantic_config,
     missing_semantic_dependencies,
     save_semantic_config,
 )
+from focal.ai.explore import ExploreResult
 from focal.ai.model_catalog import CLIP_CHECKPOINTS, CheckpointManager
 from focal.ai.semantic_search import SemanticService
 from focal.ai.vector_index import SearchHit
@@ -46,6 +49,7 @@ class SearchView(QWidget):
     """Present local concept search and independent structured catalog filters."""
 
     tagsChanged = Signal()
+    configurationChanged = Signal()
 
     def __init__(
         self,
@@ -121,6 +125,10 @@ class SearchView(QWidget):
         row.addWidget(self.after)
         row.addWidget(self.before)
         form.addRow("Capture dates", row)
+        self.location = QLineEdit()
+        self.location.setPlaceholderText("South, west, north, east")
+        self.location.setToolTip("Enter four comma-separated latitude/longitude bounds in degrees.")
+        form.addRow("GPS bounds", self.location)
         self.tags = QLineEdit()
         self.tags.setPlaceholderText("Accepted/manual tags, comma separated (all must match)")
         form.addRow("Tags", self.tags)
@@ -253,6 +261,7 @@ class SearchView(QWidget):
             self.provider_key = ()
             self.status.setText("Search and tag settings saved.")
             self.request_index()
+            self.configurationChanged.emit()
 
         job.signals.result.connect(ready)
         self.track(job)
@@ -275,6 +284,23 @@ class SearchView(QWidget):
             self.provider = self.provider_factory(config)
             self.provider_key = key
         return self.provider
+
+    def rank_explore(self, cancel: threading.Event) -> ExploreResult | None:
+        """Rank on the configured device or temporarily use CPU when PyTorch lacks CUDA."""
+        config = load_semantic_config(self.service.store)
+        if not config.enabled:
+            return None
+        if self.provider_factory is OpenCLIPProvider and missing_semantic_dependencies():
+            return None
+        reason = ""
+        try:
+            provider = self.get_provider(config)
+        except SemanticCUDAUnavailable as error:
+            if config.device != "CUDA" or cancel.is_set():
+                raise
+            reason = str(error)
+            provider = self.get_provider(replace(config, device="CPU"))
+        return ExploreResult(self.service.explore(provider, cancel), reason)
 
     def request_index(self) -> None:
         """Queue enabled local indexing after current work finishes."""
@@ -356,7 +382,17 @@ class SearchView(QWidget):
 
     def read_filters(self) -> SearchFilters:
         """Read and validate structured metadata constraints independently of relevance."""
+        bounds = None
+        if location := self.location.text().strip():
+            try:
+                south, west, north, east = (float(value) for value in location.split(","))
+            except ValueError as error:
+                raise ValueError(
+                    "Enter GPS bounds as four numbers: south, west, north, east."
+                ) from error
+            bounds = (south, west, north, east)
         filters = SearchFilters(
+            geo_bounds=bounds,
             person=self.person.text().strip(),
             after=self.after.text().strip(),
             before=self.before.text().strip(),

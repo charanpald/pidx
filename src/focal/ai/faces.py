@@ -7,16 +7,22 @@ import logging
 import math
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from sqlalchemy import Connection, delete, func, select, update
+from sqlalchemy import Connection, bindparam, delete, func, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from focal.ai.clustering import FaceRepresentative, FaceScorer, normalize, read_embedding
+from focal.ai.clustering import (
+    CaptureContext,
+    FaceRepresentative,
+    FaceScorer,
+    normalize,
+    read_embedding,
+)
 from focal.ai.models import FaceProvider
 from focal.database.store import (
     Face,
@@ -474,45 +480,73 @@ class FaceService:
         progress: Callable[[str], None],
     ) -> int:
         """Update the representative snapshot across short, individually committed assignments."""
-        representatives: dict[str, dict[int, FaceRepresentative]] = {}
-        scorer = FaceScorer(read_embedding)
+        scorers: dict[str, FaceScorer] = {}
         version = None
         count = last_id = 0
+        next_face = (
+            select(Face, Photo.capture, Photo.metadata_json, Photo.latitude, Photo.longitude)
+            .join(Photo, Face.photo_id == Photo.id)
+            .where(
+                *visible_faces(),
+                Face.id > bindparam("last_face_id"),
+                Face.person_id.is_(None),
+                Face.ignored.is_(False),
+                Face.locked.is_(False),
+            )
+            .order_by(Face.id)
+            .limit(1)
+        )
+        rejected = select(FaceRejection.person_id).where(
+            FaceRejection.face_id == bindparam("face_id")
+        )
+        same_photo = select(Face.person_id).where(
+            Face.photo_id == bindparam("photo_id"),
+            Face.source_checksum == bindparam("source_checksum"),
+            Face.active.is_(True),
+            Face.ignored.is_(False),
+            Face.person_id.is_not(None),
+        )
+        exclusions = rejected.union(same_photo)
         while not cancel.is_set():
             with self.store.session(bind=connection) as session:
                 current_version = (
                     session.connection().exec_driver_sql("PRAGMA data_version").scalar()
                 )
                 if version != current_version:
-                    representatives.clear()
+                    scorers.clear()
                     version = current_version
-                face = session.scalar(
-                    select(Face)
-                    .join(Photo, Face.photo_id == Photo.id)
-                    .where(
-                        *visible_faces(),
-                        Face.id > last_id,
-                        Face.person_id.is_(None),
-                        Face.ignored.is_(False),
-                        Face.locked.is_(False),
-                    )
-                    .order_by(Face.id)
-                    .limit(1)
-                )
-                if face is None:
+                row = session.execute(next_face, {"last_face_id": last_id}).one_or_none()
+                if row is None:
                     break
-                if face.model_id not in representatives:
-                    representatives[face.model_id] = self._representatives(session, face.model_id)
-                candidates = representatives[face.model_id]
-                excluded = self._excluded_people(session, face)
+                face, capture, metadata, latitude, longitude = row
+                scorer = scorers.get(face.model_id)
+                representatives = (
+                    list(self._representatives(session, face.model_id)) if scorer is None else []
+                )
+                excluded = {
+                    person_id
+                    for person_id in session.scalars(
+                        exclusions,
+                        {
+                            "face_id": face.id,
+                            "photo_id": face.photo_id,
+                            "source_checksum": face.source_checksum,
+                        },
+                    )
+                    if person_id is not None
+                }
 
-            best_id = scorer.closest(
-                scorer.embedding(face.embedding_path),
-                candidates.values(),
-                excluded,
-                threshold,
-                cancel,
-            )
+            if scorer is None:
+                scorer = FaceScorer()
+                for representative in representatives:
+                    if cancel.is_set():
+                        return count
+                    scorer.add(representative, read_embedding(representative.path))
+                scorers[face.model_id] = scorer
+            vector = read_embedding(face.embedding_path)
+            context = CaptureContext.from_metadata(capture, metadata, latitude, longitude)
+            best = scorer.closest(vector, context, excluded, threshold, cancel)
+            best_id = best.person_id if best is not None else None
             if cancel.is_set():
                 break
             with self.store.session(bind=connection) as session, session.begin():
@@ -538,15 +572,16 @@ class FaceService:
                     session.flush()
                     best_id = person.id
                 current.person_id = best_id
-            old = candidates.get(best_id)
-            if old is None or face.id < old.id:
-                candidates[best_id] = FaceRepresentative(face.id, best_id, face.embedding_path)
+            if best is None or face.id < best.id:
+                scorer.add(
+                    FaceRepresentative(face.id, best_id, face.embedding_path, context), vector
+                )
             count += 1
             progress(f"Grouped {count} faces; suggestions need review")
         return count
 
     @staticmethod
-    def _representatives(session: Session, model_id: str) -> dict[int, FaceRepresentative]:
+    def _representatives(session: Session, model_id: str) -> Iterable[FaceRepresentative]:
         """Read the oldest visible, non-ignored representative per person for this model."""
         oldest = (
             select(func.min(Face.id))
@@ -559,26 +594,26 @@ class FaceService:
             )
             .group_by(Face.person_id)
         )
-        candidates = select(Face.person_id, Face.id, Face.embedding_path).where(Face.id.in_(oldest))
-        return {
-            person_id: FaceRepresentative(face_id, person_id, path)
-            for person_id, face_id, path in session.execute(candidates)
-            if person_id is not None
-        }
-
-    @staticmethod
-    def _excluded_people(session: Session, face: Face) -> set[int]:
-        """Exclude rejected identities and identities already assigned in the same source photo."""
-        rejected = select(FaceRejection.person_id).where(FaceRejection.face_id == face.id)
-        same_photo = select(Face.person_id).where(
-            Face.photo_id == face.photo_id,
-            Face.source_checksum == face.source_checksum,
-            Face.active.is_(True),
-            Face.ignored.is_(False),
-            Face.person_id.is_not(None),
+        candidates = (
+            select(
+                Face.person_id,
+                Face.id,
+                Face.embedding_path,
+                Photo.capture,
+                Photo.metadata_json,
+                Photo.latitude,
+                Photo.longitude,
+            )
+            .join(Photo, Face.photo_id == Photo.id)
+            .where(Face.id.in_(oldest))
         )
-        return {
-            person_id
-            for person_id in session.scalars(rejected.union(same_photo))
-            if person_id is not None
-        }
+        for person_id, face_id, path, capture, metadata, latitude, longitude in session.execute(
+            candidates
+        ):
+            if person_id is not None:
+                yield FaceRepresentative(
+                    face_id,
+                    person_id,
+                    path,
+                    CaptureContext.from_metadata(capture, metadata, latitude, longitude),
+                )

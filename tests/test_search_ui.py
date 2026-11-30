@@ -10,13 +10,19 @@ from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QInputDialog
 from pytestqt.qtbot import QtBot
 from test_core import dataset
-from test_semantic import FakeCLIP
+from test_semantic import ExploreCLIP, FakeCLIP
 
-from focal.ai.embeddings import SemanticConfig, save_semantic_config
+from focal.ai.embeddings import (
+    SemanticConfig,
+    SemanticCUDAUnavailable,
+    load_semantic_config,
+    save_semantic_config,
+)
 from focal.ai.semantic_search import SemanticService
 from focal.core.scanner import scan
-from focal.database.store import Store
+from focal.database.store import Photo, Store
 from focal.services.tags import TagService
+from focal.ui.explore_view import ExploreView
 from focal.ui.search_view import SearchView
 from focal.ui.tag_review import TagReview
 
@@ -82,6 +88,21 @@ def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path) -
     assert photo is not None
 
     # Arrange
+    with store.session.begin() as session:
+        geotagged = session.get_one(Photo, photo.id)
+        geotagged.latitude, geotagged.longitude = 51.5, -0.1
+    view.location.setText("51, -1, 52, 1")
+
+    # Act
+    view.execute_search()
+    qtbot.waitUntil(lambda: not view.jobs and view.model.total == 1)
+    current = view.model.photo_at(0)
+
+    # Assert
+    assert current is not None and current.id == photo.id
+
+    # Arrange
+    view.location.clear()
     store.favorite(photo.id)
     view.favorites.setChecked(True)
 
@@ -259,3 +280,65 @@ def test_main_search_navigation_and_settings_preserve_view(
     # Act / Assert
     qtbot.waitUntil(lambda: not window.search_view.jobs and not window.people_view.jobs)
     window.close()
+
+
+@pytest.mark.parametrize("device", ["CPU", "CUDA"])
+def test_explore_displays_ranked_photos_on_the_shared_worker(
+    qtbot: QtBot, tmp_path: Path, device: str
+) -> None:
+    """Populate the Explore grid from saved embeddings using the Search worker's provider."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root)
+    store = Store(tmp_path / "db")
+    scan(store, root, tmp_path / "cache", threading.Event())
+    model = tmp_path / "test.safetensors"
+    model.write_bytes(b"synthetic")
+    config = SemanticConfig(
+        enabled=True,
+        checkpoint=str(model),
+        license_accepted=True,
+        license_note="Synthetic fixture",
+        auto_tags=False,
+        device=device,
+    )
+    save_semantic_config(store, config)
+    provider = ExploreCLIP()
+    service = SemanticService(store, use_faiss=False)
+    service.index(provider, config, threading.Event())
+    pool = QThreadPool()
+    attempts: list[str] = []
+
+    def factory(config: SemanticConfig) -> ExploreCLIP:
+        """Simulate a Python runtime with a CPU-only PyTorch build."""
+        attempts.append(config.device)
+        if config.device == "CUDA":
+            raise SemanticCUDAUnavailable("PyTorch is a CPU-only build.")
+        return provider
+
+    search = SearchView(service, pool, pool, provider_factory=factory)
+    view = ExploreView(store, pool, pool, search.pool, search.rank_explore)
+    qtbot.addWidget(search)
+    qtbot.addWidget(view)
+
+    # Act
+    view.reload()
+    qtbot.waitUntil(lambda: not view.jobs and view.model.total == 4)
+    ranked = view.model.ranked_ids
+    lead = view.model.photo_at(0)
+    saved = load_semantic_config(store)
+
+    # Assert
+    assert "visual appeal and variety" in view.status.text()
+    assert ranked is not None and len(ranked) == 4
+    assert lead is not None and lead.id == ranked[0]
+    assert provider.images == 4
+    assert attempts == (["CUDA", "CPU"] if device == "CUDA" else ["CPU"])
+    assert ("Explore used CPU" in view.status.text()) == (device == "CUDA")
+    assert saved.device == device
+
+    # Cleanup
+    view.shutdown()
+    search.shutdown()
+    search.pool.waitForDone()
+    pool.waitForDone()

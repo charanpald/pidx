@@ -26,6 +26,34 @@ allocation was 2.71 MiB. Other measured first/deep pages took roughly 5–26 ms.
 in [before](benchmarks/catalog-before.json) and [after](benchmarks/catalog-after.json). These are
 individual runs on one host, not statistical guarantees or cross-distribution results.
 
+## Synthetic face grouping
+
+Run the benchmark from the repository root with the same interpreter and NumPy installation for
+both versions. Point `PYTHONPATH` at the baseline source tree to time that implementation with the
+same fixture:
+
+```sh
+PYTHONPATH=/path/to/baseline/src .venv/bin/python tests/benchmark_faces.py --count 2200
+PYTHONPATH=src .venv/bin/python tests/benchmark_faces.py --count 2200
+PYTHONPATH=src .venv/bin/python tests/benchmark_faces.py --count 2200 --group-size 5
+```
+
+Medians of three runs on one host against baseline `c5febba`. The timer includes reading generated
+512-component embeddings and committing assignments to SQLite. Fixture creation, photo decoding
+and inference are outside the timer. Each run verifies the number of assigned faces and groups.
+
+| Faces | Faces per identity | Before | After |
+| ---: | ---: | ---: | ---: |
+| 300 | 1 | 0.545 s | 0.397 s |
+| 1,000 | 1 | 2.127 s | 1.378 s |
+| 2,200 | 1 | 5.982 s | 3.295 s |
+| 2,200 | 5 | 3.884 s | 2.625 s |
+
+Grouping still compares each unassigned face with the eligible identity representatives.
+NumPy matrix storage is capped at 64 MiB per model per pass. The remaining representatives are
+compared using vectors loaded from disk. The benchmark did not reach that limit or measure
+real-photo grouping accuracy.
+
 ## Additional benchmarks
 
 ```sh

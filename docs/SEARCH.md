@@ -65,6 +65,9 @@ Open **Structured filters** beneath the concept field. Filters are applied separ
   the minimum-face setting are respected. CLIP does not infer a real-world identity from the name.
 - **Capture dates:** inclusive `YYYY-MM-DD` start/end. These use the catalog's capture timestamp,
   including its documented filesystem-time fallback when EXIF dates were unavailable.
+- **GPS bounds:** four comma-separated degree values in south, west, north, east order. For
+  example, `51, -1, 52, 1` limits results to geotagged photos inside that rectangle. A west longitude
+  greater than the east longitude selects across the antimeridian.
 - **Tags:** comma-separated accepted/manual tags; every listed tag must match. Unreviewed AI
   suggestions do not qualify as accepted metadata.
 - **Favorites:** retain favorite photos only.
@@ -80,6 +83,20 @@ default 200). Hover a result for its relevance estimate. Scores are not probabil
 that a concept appears in an image. Structured filters remain authoritative even when a highly ranked
 image is excluded. The viewer preserves result order across paginated navigation. Run Search again to
 refresh the ranking after indexing or changing concepts/filters.
+
+## Explore
+
+Open **Explore** in the sidebar after configuring and indexing a local model in Search. The gallery
+ranks up to 200 indexed photos for estimated visual appeal and variety. **Refresh** recomputes the
+ranking. **Cancel** keeps the previous gallery.
+
+Explore scores saved image embeddings against paired OpenCLIP prompts about composition, lighting,
+and visual appeal. It takes the top 600 candidates at most and prioritizes distinct photos within
+that set before highly similar shots. It uses the selected model and its existing local index.
+It requires no extra checkpoint or image inference. If PyTorch cannot access CUDA, Explore temporarily
+uses CPU and keeps the saved device setting. A CUDA-capable system also needs a CUDA-enabled PyTorch
+build in the Python environment that launches pidx. The ranking is a discovery aid based on the
+model's estimates and does not change catalog ratings, favorites, or tags.
 
 ## Tag suggestions
 

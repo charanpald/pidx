@@ -41,4 +41,4 @@ select = [
 ]
 
 [tool.setuptools.package-data]
-focal = ["resources/*.json", "resources/*.txt", "resources/*.svg"]
+focal = ["resources/*.json", "resources/*.txt", "resources/*.svg", "resources/*.tsv.gz"]

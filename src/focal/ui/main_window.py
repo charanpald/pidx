@@ -44,6 +44,7 @@ from focal.services.tags import TagService
 from focal.ui.accessibility import label_controls, shortcut_text
 from focal.ui.autotags_view import AutotagsView
 from focal.ui.collections_view import CollectionsView
+from focal.ui.explore_view import ExploreView
 from focal.ui.icons import ui_icon
 from focal.ui.people_view import PeopleView
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
@@ -130,6 +131,7 @@ class MainWindow(QMainWindow):
             "Duplicates": "copies",
             "Trash": "trash",
             "Autotags": "tags",
+            "Explore": "explore",
             "Settings": "settings",
         }
         for name in self._section_icons:
@@ -219,12 +221,25 @@ class MainWindow(QMainWindow):
         self.places_view = PlacesView(store, self.pool, self.viewer_pool, self)
         self.timeline_view = TimelineView(store, self.pool, self.viewer_pool, self)
         self.autotags_view = AutotagsView(TagService(store), self.pool, self.viewer_pool, self)
+        self.explore_view = ExploreView(
+            store,
+            self.pool,
+            self.viewer_pool,
+            self.search_view.pool,
+            self.search_view.rank_explore,
+            self,
+        )
         self.search_view.tagsChanged.connect(self.refresh_autotags)
-        self.extra_views: dict[str, CollectionsView | PlacesView | TimelineView | AutotagsView] = {
+        self.search_view.tagsChanged.connect(self.refresh_explore)
+        self.search_view.configurationChanged.connect(self.refresh_explore)
+        self.extra_views: dict[
+            str, CollectionsView | PlacesView | TimelineView | AutotagsView | ExploreView
+        ] = {
             **self.collections,
             "Places": self.places_view,
             "Timeline": self.timeline_view,
             "Autotags": self.autotags_view,
+            "Explore": self.explore_view,
         }
         for view in self.extra_views.values():
             view.setVisible(False)
@@ -251,6 +266,7 @@ class MainWindow(QMainWindow):
             self.search_view.grid,
             self.places_view.grid,
             self.autotags_view.grid,
+            self.explore_view.grid,
             *(view.grid for view in self.collections.values()),
         ]:
             grid.resize_thumbnails(slider.value())
@@ -303,7 +319,7 @@ class MainWindow(QMainWindow):
             lambda: QMessageBox.about(
                 self,
                 "About pidx",
-                f"pidx {__version__}\nLocal, non-destructive photo management for Linux.\nMIT license. Maps: Natural Earth, public domain.\nOptional model weights have their own licenses.\nNo telemetry or cloud inference.",
+                f"pidx {__version__}\nLocal, non-destructive photo management for Linux.\nMIT license. Location data © GeoNames (CC BY 4.0).\nOptional model weights have their own licenses.\nNo telemetry or cloud inference.",
             ),
         )
         label_controls(self)
@@ -573,6 +589,11 @@ class MainWindow(QMainWindow):
         if self.extra_section:
             self.extra_views[self.extra_section].reload()
         self.search_view.model.refresh()
+
+    def refresh_explore(self) -> None:
+        """Refresh an open Explore gallery when semantic settings or indexing change."""
+        if self.extra_section == "Explore" and not self.closing and not self.maintenance_mode:
+            self.explore_view.reload()
 
     def refresh_autotags(self) -> None:
         """Refresh the open automatic-tag view after semantic indexing commits changes."""

@@ -29,6 +29,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, aliased, mapped_column, sess
 from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
 from sqlalchemy.sql.selectable import Exists
 
+from focal.core.gazetteer import place_id
 from focal.core.search import SearchFilters
 
 
@@ -283,14 +284,7 @@ class Store:
         @event.listens_for(self.engine, "connect")
         def configure(connection: sqlite3.Connection, _: object) -> None:
             """Configure the connection or watcher before starting catalog work."""
-            import math
-
-            connection.create_function(
-                "floor",
-                1,
-                lambda value: math.floor(value) if value is not None else None,
-                deterministic=True,
-            )
+            connection.create_function("pidx_place", 2, place_id, deterministic=True)
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA busy_timeout=30000")
@@ -384,6 +378,10 @@ class Store:
             )
         if filters.checksum:
             statement = statement.where(Photo.checksum == filters.checksum)
+        if filters.place_id is not None:
+            statement = statement.where(
+                func.pidx_place(Photo.latitude, Photo.longitude) == filters.place_id
+            )
         if filters.geo_bounds is not None:
             south, west, north, east = filters.geo_bounds
             statement = statement.where(

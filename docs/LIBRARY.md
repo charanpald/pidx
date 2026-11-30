@@ -40,16 +40,18 @@ it is a review suggestion, not proof that an original is redundant.
 
 ## Offline Places
 
-**Places** shows a bundled, public-domain Natural Earth land basemap with pan, wheel zoom and
-**Fit world**. No tiles, geocoding or other runtime map network requests are used. Location clusters
-are grouped in SQL at a resolution based on zoom. Click a cluster to browse its photos below the map.
-No GPS means no map marker; rescan an older catalog once to populate normalized coordinates.
-Pillow GPS DMS/ref metadata and optional ExifTool numeric coordinates are supported, including
-southern/western coordinates. Invalid coordinates are omitted.
+Open **Places**, expand a country, and select a city, town or village to see its photos.
+Search by country, region or locality to expand matching branches, or choose **All geotagged photos**
+to see the full GPS-tagged gallery. Use the right and left arrow keys to expand and collapse branches.
 
-Basemap source and credit: [Natural Earth data](https://github.com/nvkelso/natural-earth-vector),
-110m land. License details ship in `src/focal/resources/NATURAL_EARTH.txt`. This is an overview map;
-it does not include streets, satellite imagery or search by place name.
+Photos are grouped by the nearest populated place within 30 km using bundled GeoNames data.
+This is an approximate GPS-to-place match. Photos with valid GPS farther from a known place appear
+under **Outlying locations**. Photos without GPS are available in the main gallery. Rescan older
+catalogs to populate normalized coordinates. Place lookups run locally.
+
+Location data © [GeoNames](https://www.geonames.org/), licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Source details ship in
+`src/focal/resources/GEONAMES.txt`.
 
 ## Monitoring, jobs and cache
 

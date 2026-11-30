@@ -37,7 +37,7 @@ Run `.venv/bin/pidx --install-desktop` to add a per-user application-menu launch
 icon and an absolute executable path. `--version` prints the version; `--smoke-test` checks startup in
 temporary storage. **File**, **View** and **Help** menus expose keyboard shortcuts and About information.
 Use Ctrl+O to add folders, Ctrl+F to open Search, Ctrl+, for settings and F1 for keyboard help. The
-map supports keyboard zoom and a named location-group picker.
+Places view supports keyboard navigation and searching by city, town or region.
 
 Wheel/source and Linux AppDir/AppImage build scripts, tested base dependency constraints, an offline
 Flatpak recipe and CI are included. The base standalone build omits optional AI libraries; use the

@@ -51,13 +51,13 @@ Setup and licenses: [docs/FACES.md](docs/FACES.md). No pretrained weights were d
 Actual ONNX execution was tested with generated constant models and network connections blocked.
 CUDA 12 ONNX Runtime ran synthetic convolution and matrix multiplication on an RTX 2060, and
 both synthetic face sessions initialized with CUDA. Pretrained-model accuracy remains unverified.
-Face grouping uses greedy cosine matching against the oldest eligible face per person and model.
-The worker reuses representative queries, checks for concurrent catalog writes, and scores compatible
-embeddings in bounded NumPy batches with exact threshold and tie checks. The same synthetic benchmark
-with 512-component embeddings and distinct identities took 0.61 s versus 1.28 s at 300 faces,
-2.19 s versus 9.62 s at 1,000 faces, and 6.38 s versus 44.17 s at 2,200 faces on this host.
-These timings exclude photo decoding and model inference. Matching still scales with unassigned
-faces × candidate people, and 100k-face validation remains future work. Cancellation cannot interrupt one inference.
+Face grouping keeps the oldest eligible representative per person and model in incrementally updated
+NumPy blocks. Capture day and nearby GPS can favor a close candidate after it passes the configured
+cosine threshold. The worker checks for concurrent catalog writes and preserves user corrections. At 2,200 generated
+faces, grouping took 3.295 s versus 5.982 s for distinct identities and 2.625 s versus 3.884 s
+with five faces per identity. See [the benchmark](docs/PERFORMANCE.md#synthetic-face-grouping).
+Matching still scales with unassigned faces × candidate people, and 100k-face validation remains
+future work. Cancellation cannot interrupt one inference.
 Changed checksums/model fingerprints archive prior corrections rather than mapping them blindly to
 new detections. Process kills can leave orphan assets; automated biometric purge/garbage collection
 is not implemented. Durable local AI job recovery is included in Phase 4.
@@ -70,8 +70,11 @@ is not implemented. Durable local AI job recovery is included in Phase 4.
 - [x] Persistent FAISS cosine search with generation manifests, staged publication and automatic recovery.
 - [x] Exact streaming fallback when FAISS is absent; at most one resident vector model space.
 - [x] Search view with natural-language concepts and independent SQL filters for named people, inclusive
-  dates, accepted/manual tags, favorites, camera make/model and album membership.
+  dates, GPS bounds, accepted/manual tags, favorites, camera make/model and album membership.
 - [x] Ranked paginated grid/viewer navigation, bounded result limit and explicit relevance-estimate labeling.
+- [x] Explore gallery ranks indexed photos for estimated visual appeal and variety using paired
+  OpenCLIP prompts and similarity reranking. It reuses the configured model and saved embeddings,
+  with a temporary CPU fallback when PyTorch cannot access CUDA.
 - [x] Configurable vocabulary, cosine cutoff and maximum AI-tag suggestions per image.
 - [x] Catalog tag review service, manual tags and protected decisions across reprocessing.
 - [x] Autotags sidebar with paginated photo browsing for AI labels on at least six visible photos.
@@ -94,8 +97,8 @@ Forced-kill orphan cleanup and the 100k real-photo benchmark remain outstanding;
 - [x] Batch favorites, catalog ratings (0–5), rating sorting/filtering and batch editing.
 - [x] Recoverable catalog Trash, including records whose originals are missing; restore preserves
   tags, albums, favorites and face corrections. No original-file deletion or permanent purge.
-- [x] Bundled public-domain Natural Earth offline map, GPS normalization, zoom/pan, SQL clusters
-  and cluster-filtered virtual browsing. No tile server, network listener or runtime map downloads.
+- [x] GPS normalization and a searchable offline Places tree grouped by country, with galleries for
+  each locality, all geotagged photos, and outlying locations. GeoNames data is bundled.
 - [x] Debounced filesystem watches with bounded directory discovery, periodic reconciliation,
   startup reconciliation and unambiguous within-root move preservation.
 - [x] Advanced settings: library watches, CPU/GPU model setup links, worker counts, disk cache path
@@ -118,8 +121,8 @@ Original photos must remain at their catalog paths; external asset garbage colle
 
 - [x] Bundled application/window icon, desktop identity, explicit per-user desktop installation,
   About/help menus, version CLI and isolated automated startup checks.
-- [x] Keyboard shortcuts, named controls and photo views, focus affordances, keyboard map zoom/pan
-  and a location-group picker for browsing without pointer input.
+- [x] Keyboard shortcuts, named controls and photo views, focus affordances, and a keyboard-accessible
+  place picker.
 - [x] Wheel/source release builder with SHA-256 inventory; packaged resources, licenses, docs and tests.
 - [x] Standalone Linux AppDir/AppImage builder, tested base artifact, pinned base build constraints,
   platform/profile inventory and third-party/Python license notices. Pretrained weights are excluded.

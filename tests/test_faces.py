@@ -585,3 +585,38 @@ def test_cluster_refreshes_representatives_after_catalog_write(
     assert count == 4
     assert first != second
     assert second == third == fourth
+
+
+@pytest.mark.parametrize(
+    ("cue", "near_cosine", "expect_near"),
+    [("date", 0.89, True), ("gps", 0.89, True), ("date", 0.79, False)],
+)
+def test_capture_context_ranks_only_eligible_face_matches(
+    library: tuple[Store, FaceService, Path], cue: str, near_cosine: float, expect_near: bool
+) -> None:
+    """Use nearby time or place as a tie-breaker without relaxing the cosine threshold."""
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    with store.session.begin() as session:
+        nearby, distant, target, _ = session.scalars(select(Face).order_by(Face.id)).all()
+        nearby_photo = session.get_one(Photo, nearby.photo_id)
+        target_photo = session.get_one(Photo, target.photo_id)
+        if cue == "date":
+            nearby_photo.capture = target_photo.capture = "2024:08:01 12:00:00"
+            nearby_photo.metadata_json = target_photo.metadata_json = "{}"
+        else:
+            nearby_photo.latitude = target_photo.latitude = 0.0
+            nearby_photo.longitude, target_photo.longitude = 179.999, -179.999
+    for face, similarity in ((nearby, near_cosine), (distant, 0.90), (target, 1.0)):
+        Path(face.embedding_path).write_text(json.dumps([similarity, (1 - similarity**2) ** 0.5]))
+    near_id = service.assign([nearby.id])
+    distant_id = service.assign([distant.id])
+
+    # Act
+    service.cluster(0.8, threading.Event())
+    with store.session() as session:
+        grouped = session.get_one(Face, target.id).person_id
+
+    # Assert
+    assert grouped == (near_id if expect_near else distant_id)

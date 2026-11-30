@@ -1,5 +1,0 @@
-Made with Natural Earth. Public-domain 1:110m land polygons, rounded to four decimals.
-Source: https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_land.geojson
-Terms: https://github.com/nvkelso/natural-earth-vector/blob/master/LICENSE.md
-Natural Earth contributors include Tom Patterson and Nathaniel Vaughn Kelso.
-Bundled data is used entirely offline; no map-tile requests are made.

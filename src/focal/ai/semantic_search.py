@@ -14,6 +14,7 @@ from sqlalchemy import func, select, update
 
 from focal.ai.clustering import cosine, normalize, read_embedding
 from focal.ai.embeddings import EmbeddingProvider, SemanticConfig
+from focal.ai.explore import appeal_query, diversify
 from focal.ai.model_catalog import file_digest
 from focal.ai.vector_index import SearchHit, VectorIndex, VectorRecord, check_cancel
 from focal.core.search import SearchFilters
@@ -261,3 +262,19 @@ class SemanticService:
         with self.store.session() as session:
             allowed = set(session.scalars(statement))
         return index.search(normalize(vectors[0]), limit, cancel, allowed)
+
+    def explore(
+        self, provider: EmbeddingProvider, cancel: threading.Event, limit: int = 200
+    ) -> list[SearchHit]:
+        """Rerank up to three times the requested photos for variety within the visible catalog."""
+        if not 1 <= limit <= 200:
+            raise ValueError("Explore result limit must be 1–200")
+        check_cancel(cancel)
+        index = self.vector_index(provider.model_id)
+        index.ensure(lambda: self.records(provider.model_id), cancel)
+        if index.manifest.get("count", 0) == 0:
+            return []
+        query = appeal_query(provider)
+        candidates = index.search(query, limit * 3, cancel)
+        vectors = index.vectors_for({hit.photo_id for hit in candidates}, cancel)
+        return diversify(candidates, vectors, limit, cancel)

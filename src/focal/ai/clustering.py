@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import math
 import threading
-from array import array
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from itertools import batched
+from datetime import date
 from operator import mul
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
 
 
 def normalize(values: Sequence[float]) -> tuple[float, ...]:
@@ -36,22 +40,74 @@ def cosine(left: Sequence[float], right: Sequence[float]) -> float:
 
 
 @dataclass(frozen=True)
+class CaptureContext:
+    """Carry optional capture day and GPS coordinates in radians for face matching."""
+
+    day: int | None
+    gps: tuple[float, float] | None
+
+    @classmethod
+    def from_metadata(
+        cls, capture: str, metadata: str, latitude: float | None, longitude: float | None
+    ) -> CaptureContext:
+        """Read capture day and GPS, ignoring the scanner's file-time fallback."""
+        day = None
+        if "File modification time (no valid EXIF capture date)" not in metadata:
+            try:
+                day = date.fromisoformat(capture[:10].replace(":", "-")).toordinal()
+            except ValueError:
+                pass
+        gps = None
+        if latitude is not None and longitude is not None:
+            if -90 <= latitude <= 90 and -180 <= longitude <= 180:
+                gps = (math.radians(latitude), math.radians(longitude))
+        return cls(day, gps)
+
+    def bonus(self, other: CaptureContext) -> float:
+        """Favor captures within seven days or five kilometers by at most 0.04 total."""
+        bonus = 0.0
+        if self.day is not None and other.day is not None:
+            bonus += 0.02 * max(0.0, 1 - abs(self.day - other.day) / 7)
+        if self.gps is not None and other.gps is not None:
+            lat, lon = self.gps
+            other_lat, other_lon = other.gps
+            haversine = (
+                math.sin((lat - other_lat) / 2) ** 2
+                + math.cos(lat) * math.cos(other_lat) * math.sin((lon - other_lon) / 2) ** 2
+            )
+            distance_km = 12742 * math.asin(math.sqrt(min(1, haversine)))
+            bonus += 0.02 * max(0.0, 1 - distance_km / 5)
+        return bonus
+
+
+@dataclass(frozen=True)
 class FaceRepresentative:
     """Identify the oldest eligible detection representing one person and model."""
 
     id: int
     person_id: int
     path: str
+    context: CaptureContext
+
+
+@dataclass
+class RepresentativeBlock:
+    """Hold up to 256 compatible representatives and their optional native scoring matrix."""
+
+    faces: list[FaceRepresentative | None]
+    matrix: NDArray[np.float64] | None
 
 
 class FaceScorer:
-    """Score fixed representatives with bounded vector storage and exact tie handling."""
+    """Cluster one model with an incrementally updated blockwise cosine search."""
 
-    def __init__(self, read: Callable[[str], tuple[float, ...]]) -> None:
-        """Bind the validated vector reader and optionally enable the native scoring path."""
-        self.read = read
-        self.vectors: dict[str, array[float]] = {}
-        self.remaining_components = 8_388_608  # At most 64 MiB of cached float64 data.
+    block_size = 256
+
+    def __init__(self) -> None:
+        """Initialize optional NumPy acceleration and bounded per-model matrix storage."""
+        self.blocks: dict[int, list[RepresentativeBlock]] = {}
+        self.slots: dict[int, tuple[int, int, int]] = {}
+        self.remaining_bytes = 64 * 1024 * 1024
         try:
             import numpy
         except ImportError:
@@ -59,56 +115,82 @@ class FaceScorer:
         else:
             self.numpy = numpy
 
-    def embedding(self, path: str) -> array[float]:
-        """Read a unit vector and retain it for this pass if the memory budget allows."""
-        vector = self.vectors.get(path)
-        if vector is None:
-            vector = array("d", self.read(path))
-            if len(self.vectors) < 16_384 and len(vector) <= self.remaining_components:
-                self.vectors[path] = vector
-                self.remaining_components -= len(vector)
-        return vector
+    def add(self, face: FaceRepresentative, vector: tuple[float, ...]) -> None:
+        """Append a representative or replace it with an older detection for that person."""
+        dimension = len(vector)
+        slot = self.slots.get(face.person_id)
+        if slot is not None:
+            old_dimension, block_id, row = slot
+            block = self.blocks[old_dimension][block_id]
+            if old_dimension == dimension:
+                block.faces[row] = face
+                if block.matrix is not None:
+                    block.matrix[row] = vector
+                return
+            block.faces[row] = None
+            if block.matrix is not None:
+                block.matrix[row] = 0
+
+        blocks = self.blocks.setdefault(dimension, [])
+        if not blocks or len(blocks[-1].faces) == self.block_size:
+            matrix = None
+            size = self.block_size * dimension * 8
+            if self.numpy is not None and size <= self.remaining_bytes:
+                matrix = self.numpy.empty((self.block_size, dimension), dtype=self.numpy.float64)
+                self.remaining_bytes -= size
+            blocks.append(RepresentativeBlock([], matrix))
+        block = blocks[-1]
+        row = len(block.faces)
+        self.slots[face.person_id] = dimension, len(blocks) - 1, row
+        block.faces.append(face)
+        if block.matrix is not None:
+            block.matrix[row] = vector
 
     def closest(
         self,
-        vector: array[float],
-        candidates: Iterable[FaceRepresentative],
+        vector: tuple[float, ...],
+        context: CaptureContext,
         excluded: set[int],
         threshold: float,
         cancel: threading.Event,
-    ) -> int | None:
-        """Return the exact best eligible person, preferring the larger face ID on ties."""
-        best: FaceRepresentative | None = None
+    ) -> FaceRepresentative | None:
+        """Choose the highest context-adjusted score among valid raw cosine matches."""
+        best = None
         best_score = threshold
-        for batch in batched((face for face in candidates if face.person_id not in excluded), 256):
+        dimension = len(vector)
+        np = self.numpy
+        query = np.asarray(vector) if np is not None else None
+        blocked_rows: dict[int, list[int]] = {}
+        for person_id in excluded:
+            slot = self.slots.get(person_id)
+            if slot is not None and slot[0] == dimension:
+                blocked_rows.setdefault(slot[1], []).append(slot[2])
+
+        for block_id, block in enumerate(self.blocks.get(dimension, ())):
             if cancel.is_set():
                 return None
-            compatible = [
-                (face, value)
-                for face in batch
-                if len(value := self.embedding(face.path)) == len(vector)
-            ]
-            for face, value in self.shortlist(vector, compatible, best_score):
-                score = cosine(vector, value)
+            matrix = block.matrix
+            if matrix is not None and np is not None and query is not None:
+                scores = np.einsum("ij,j->i", matrix[: len(block.faces)], query, optimize=False)
+                scores[blocked_rows.get(block_id, [])] = -2.0
+                # Account for the maximum metadata bonus and float64 dot-product rounding.
+                cutoff = max(threshold, best_score - 0.04, float(scores.max()) - 0.04) - 2e-12
+                rows: Iterable[int] = (int(i) for i in np.flatnonzero(scores >= cutoff))
+            else:
+                rows = range(len(block.faces))
+            for row in rows:
+                face = block.faces[row]
+                if face is None or face.person_id in excluded:
+                    continue
+                raw = cosine(
+                    vector,
+                    matrix[row].tolist() if matrix is not None else read_embedding(face.path),
+                )
+                if raw < threshold:
+                    continue
+                score = raw + context.bonus(face.context)
                 if score > best_score or (
                     score == best_score and (best is None or face.id > best.id)
                 ):
                     best, best_score = face, score
-        return best.person_id if best else None
-
-    def shortlist(
-        self,
-        vector: array[float],
-        candidates: list[tuple[FaceRepresentative, array[float]]],
-        threshold: float,
-    ) -> Iterable[tuple[FaceRepresentative, array[float]]]:
-        """Keep all candidates that might win after recomputing float64 dot products exactly as before."""
-        np = self.numpy
-        if np is None or not candidates:
-            return candidates
-        matrix = np.asarray([value for _, value in candidates], dtype=np.float64)
-        scores = np.einsum("ij,j->i", matrix, np.asarray(vector), optimize=False)
-        # Normalized vectors of at most 4096 components have absolute dot product
-        # rounding error below 1e-12. Allow twice that to compare two scores.
-        cutoff = max(threshold, float(scores.max())) - 2e-12
-        return (candidates[int(i)] for i in np.flatnonzero(scores >= cutoff))
+        return best

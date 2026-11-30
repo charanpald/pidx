@@ -554,3 +554,58 @@ def test_corrupt_faiss_file_is_rebuilt_before_deserialization(
     # Assert
     assert len(service.search(provider, "beach", SearchFilters(), threading.Event())) == 4
     assert service.vector_index(provider.model_id).loaded.ntotal == 4
+
+
+class ExploreCLIP(FakeCLIP):
+    """Model two groups of similar photos with a modest difference in predicted appeal."""
+
+    def encode_image(self, image: Image.Image) -> tuple[float, ...]:
+        """Give the second group a distinct embedding with slightly lower appeal."""
+        vector = super().encode_image(image)
+        return (1.0, 0.0) if vector[0] else (0.85, (1 - 0.85**2) ** 0.5)
+
+    def encode_text(self, texts: list[str]) -> list[tuple[float, ...]]:
+        """Map positive and negative aesthetic prompts to opposing directions."""
+        self.queries.extend(texts)
+        return [
+            (-1.0, 0.0)
+            if any(word in prompt for word in ("unremarkable", "poorly", "blurry"))
+            else (1.0, 0.0)
+            for prompt in texts
+        ]
+
+
+@pytest.mark.parametrize("use_faiss", [True, False])
+def test_explore_varies_top_results_and_excludes_ineligible_photos(
+    semantic_library: tuple[Store, SemanticService, Path], use_faiss: bool
+) -> None:
+    """Keep the strongest photo first, diversify the next result, and honor visibility and versions."""
+    # Arrange
+    store, _, _ = semantic_library
+    service = SemanticService(store, use_faiss=use_faiss)
+    provider = ExploreCLIP()
+    cancel = threading.Event()
+    service.index(provider, SemanticConfig(auto_tags=False), cancel)
+
+    # Act
+    appeal_only = service.search(provider, "appeal", SearchFilters(), cancel, limit=4)
+    ranked = service.explore(provider, cancel, limit=4)
+
+    # Assert
+    assert [hit.score for hit in appeal_only] == pytest.approx([1.0, 1.0, 0.85, 0.85])
+    assert ranked[:2] == [appeal_only[0], appeal_only[2]]
+    assert {hit.photo_id for hit in ranked} == {hit.photo_id for hit in appeal_only}
+    assert provider.images == 4
+
+    # Arrange
+    with store.session.begin() as session:
+        session.get_one(Photo, ranked[0].photo_id).trashed = True
+        session.get_one(Photo, ranked[1].photo_id).checksum = "new-photo-version"
+        session.get_one(Photo, ranked[2].photo_id).missing = True
+
+    # Act
+    refreshed = service.explore(provider, cancel)
+
+    # Assert
+    assert refreshed == [ranked[3]]
+    assert provider.images == 4

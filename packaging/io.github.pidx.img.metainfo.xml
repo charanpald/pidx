@@ -6,7 +6,7 @@
   <name>pidx</name>
   <summary>Organize and search your local photo library</summary>
   <description>
-    <p>pidx is a non-destructive Linux photo manager. Browse albums, a timeline and an offline map;
+    <p>pidx is a non-destructive Linux photo manager. Browse albums, a timeline and named places offline;
     review duplicates, rate favorites and manage local catalog backups. Original photos are read-only.</p>
     <p>Optional local face recognition and semantic search require an AI-enabled installation and
     explicitly selected, separately licensed model weights. No cloud account or telemetry is used.</p>

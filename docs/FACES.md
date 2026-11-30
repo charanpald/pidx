@@ -127,6 +127,11 @@ Confirmed, named, split, merged, rejected and ignored corrections are retained. 
 IDs may change during regrouping. A higher threshold is more conservative; tune it on your own library.
 Two different detections from the same image are not automatically assigned to one person.
 
+Among compatible matches above the cosine threshold, capture dates within seven days and GPS
+locations within five kilometers each contribute up to 0.02 to the ranking score. Missing metadata
+and known filesystem timestamp fallbacks contribute zero. Photos farther apart can still group based
+on their embeddings. The comparison uses the oldest eligible face for each person and model.
+
 ## Persistence, cancellation and model changes
 
 The database contains people, detections, normalized bounding boxes, assignments/locks, negative

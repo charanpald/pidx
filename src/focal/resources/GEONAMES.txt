@@ -1,0 +1,13 @@
+Location data © GeoNames, https://www.geonames.org/
+Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/
+
+places.tsv.gz is derived from the GeoNames cities500 and admin1CodesASCII exports retrieved
+2026-11-29. It retains populated place IDs, names, first-level administrative names, country
+codes and coordinates. It omits sections of populated places, abandoned/historical places,
+destroyed places and aggregate populated-place records. Data is provided as is.
+
+Source URLs and SHA-256 digests
+https://download.geonames.org/export/dump/cities500.zip
+5549eb75e0ffe4c8501fd4a8baba4244604c2630948cd754793ca8aaa927d7ac
+https://download.geonames.org/export/dump/admin1CodesASCII.txt
+2e4867f5397acb056ea26377601b57af37cb4c81399770225018e9e439e91ad3

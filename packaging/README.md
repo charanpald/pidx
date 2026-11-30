@@ -1,7 +1,7 @@
 # Linux release builds
 
 pidx provides wheel/source distributions and a relocatable **base AppDir/AppImage**. The base
-standalone build includes Python, Qt, catalog features and offline maps. It intentionally omits optional
+standalone build includes Python, Qt, catalog features and offline place browsing. It intentionally omits optional
 face/OpenCLIP/FAISS libraries; use a Python installation with the optional extras for AI, or build the
 AI profile below. No distribution contains pretrained model weights. All downloads remain explicit.
 

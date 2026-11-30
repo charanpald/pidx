@@ -51,13 +51,15 @@ def test_all_phase_four_sections_are_enabled_and_browse(
     names = [window.sidebar.item(i).text() for i in range(window.sidebar.count())]
 
     # Assert
-    for name in ("Timeline", "Albums", "Places", "Duplicates", "Trash"):
+    for name in ("Timeline", "Albums", "Places", "Duplicates", "Trash", "Explore"):
         index = names.index(name)
         assert window.sidebar.item(index).flags() & Qt.ItemFlag.ItemIsEnabled
         window.sidebar.setCurrentRow(index)
         view = window.extra_views[name]
         assert view.isVisible() and not window.grid.isVisible()
         qtbot.waitUntil(lambda: not view.jobs)
+        if name == "Explore":
+            assert "Enable a local semantic model" in window.explore_view.status.text()
         if name == "Timeline":
             assert window.timeline_view.days
         if name == "Albums":

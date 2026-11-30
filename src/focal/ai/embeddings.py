@@ -130,6 +130,10 @@ def missing_semantic_dependencies() -> list[str]:
     ]
 
 
+class SemanticCUDAUnavailable(ValueError):
+    """Report that PyTorch cannot use the configured CUDA device."""
+
+
 class OpenCLIPProvider:
     """Load explicit local safetensors and the bundled tokenizer without implicit downloads."""
 
@@ -149,7 +153,12 @@ class OpenCLIPProvider:
         torch.set_num_threads(2)
         device = "cpu" if config.device == "CPU" else "cuda"
         if device == "cuda" and not torch.cuda.is_available():
-            raise ValueError("CUDA is unavailable; choose CPU")
+            reason = (
+                "PyTorch is a CPU-only build."
+                if torch.version.cuda is None
+                else "PyTorch cannot access an NVIDIA GPU through the installed driver."
+            )
+            raise SemanticCUDAUnavailable(reason)
         path = Path(config.checkpoint).expanduser().resolve(strict=True)
         before = path.stat()
         digest = hashlib.sha256()
