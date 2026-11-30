@@ -1,11 +1,16 @@
 # pidx
 
-A local, non-destructive photo library for Linux, written in Python and Qt 6.
-pidx imports and rescans folders, indexes metadata, caches thumbnails, browses a virtual grid,
-and displays full-resolution photos. Favorites, automatic desktop theming, local face recognition,
-People review, semantic search, suggested/manual tags, albums, timeline, offline Places, duplicate
-review, ratings, catalog Trash, monitoring and verified backups are implemented. See [PLAN.md](PLAN.md)
-for implementation status and [the library guide](docs/LIBRARY.md) for the Phase 4 workflow.
+pidx is a private photo library for Linux. Add the folders where you already keep your photos,
+then browse them by date or place, organize them into albums, and review duplicates side by side.
+Your original files stay right where they are, untouched.
+
+With optional AI features, you can find photos by describing what you remember, like “a dog
+running on the beach.” pidx can also group photos of the same person so you can name them and
+browse their pictures together. It can suggest tags, too, and you choose which ones to keep.
+
+Search and face recognition run on your computer, and your photos stay there. pidx works
+offline, requires no account, and collects no telemetry. If you choose to download an AI
+model through pidx, it only starts when you ask.
 
 ## Screenshots
 
