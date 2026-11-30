@@ -7,6 +7,18 @@ People review, semantic search, suggested/manual tags, albums, timeline, offline
 review, ratings, catalog Trash, monitoring and verified backups are implemented. See [PLAN.md](PLAN.md)
 for implementation status and [the library guide](docs/LIBRARY.md) for the Phase 4 workflow.
 
+## Screenshots
+
+Both screenshots show pidx using a demo catalog of generated landscape illustrations.
+
+### Photo library
+
+![pidx All Photos view with the navigation sidebar and a grid of 12 sample images](docs/screenshots/library.png)
+
+### Photo viewer
+
+![pidx photo viewer with a landscape open and controls for navigation, zoom, rotation, and favorites](docs/screenshots/viewer.png)
+
 ## Install and run
 
 Use Python 3.12 or newer with venv/pip. On Debian/Ubuntu the host packages typically include
