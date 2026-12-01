@@ -12,6 +12,8 @@ Search and face recognition run on your computer, and your photos stay there. pi
 offline, requires no account, and collects no telemetry. If you choose to download an AI
 model through pidx, it only starts when you ask.
 
+[Read the pidx user guide](docs/index.md) for installation, everyday use, and optional AI setup.
+
 ## Screenshots
 
 Both screenshots show pidx using a demo catalog of generated landscape illustrations.

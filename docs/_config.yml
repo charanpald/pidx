@@ -1,0 +1,11 @@
+title: pidx User Guide
+description: Install and use the private photo library for Linux.
+theme: jekyll-theme-cayman
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
+exclude:
+  - PERFORMANCE.md
+  - benchmarks

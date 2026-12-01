@@ -1,4 +1,9 @@
+---
+title: Albums, timeline, duplicates and library care
+---
 # Albums, timeline, duplicates and library care
+
+[User guide](index.md)
 
 All organization lives in pidx's local catalog. Original files are read-only: favorites, ratings,
 albums, Trash, rotation and duplicate review never rewrite, rename or delete them.
@@ -124,4 +129,4 @@ available. Retained restore directories/safety files are not automatically garba
 Tests use synthetic photos, generated/fake AI providers and local archives; they never download real
 weights. Physical Wayland/X11 rendering, large real libraries, model accuracy and GPU performance still
 need manual validation. External asset garbage collection and a 100k-photo performance guarantee are
-not implemented. See [PLAN.md](../PLAN.md) for current status and later packaging work.
+not implemented. See [the project plan](https://github.com/charanpald/img/blob/main/PLAN.md) for current status and later packaging work.

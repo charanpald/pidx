@@ -1,4 +1,9 @@
+---
+title: Local semantic search and tags
+---
 # Local semantic search and tags
+
+[User guide](index.md)
 
 Phase 3 adds paired OpenCLIP image/text encoders, a persistent vector index, structured metadata
 filters, suggested tags and tag review. These features operate locally; there is no account, cloud

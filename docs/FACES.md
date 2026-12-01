@@ -1,4 +1,9 @@
+---
+title: Local face recognition
+---
 # Local face recognition
+
+[User guide](index.md)
 
 Phase 2 provides detection, embeddings, automatic grouping, a People review interface and persistent
 manual corrections. Recognition is optional and disabled initially. It does not identify strangers
