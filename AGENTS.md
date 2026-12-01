@@ -99,6 +99,10 @@ real image decoding/inference; document native-memory and host-compatibility lim
 
 ## Documentation, typing, and test structure
 
+Every public function and method must have a meaningful docstring and type annotations for
+all parameters and the return value, with `self` and `cls` exempt. When changing a public API,
+keep its docstring and annotations aligned with its behavior and signature.
+
 These requirements apply to every maintained Python file in `src/`, `tests/`, and `packaging/`,
 including private functions, nested callbacks, test fixtures, test doubles, and build scripts.
 
