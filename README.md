@@ -45,7 +45,7 @@ implemented. Basic photo browsing requires no model weights. No account, root pe
 Install dependencies on a connected machine first; use pip wheel bundles for offline installation.
 
 Click **Add folder** or drop a directory into the window. Use **Rescan folders** to reconcile new, modified and missing files. The main toolbar search is
-literal filename matching; the Search sidebar provides semantic and structured search. Double-click or press Enter to open a photo; wheel zooms, dragging pans,
+literal filename matching; the Search sidebar provides semantic and structured search. Double-click or press Enter to open a photo in the main window. Click **Back** to return to the gallery. The wheel zooms, dragging pans,
 and arrow keys navigate all matching photos, including unloaded pages. Click **Full screen** or press F11 to toggle full screen. Escape returns to the windowed viewer. Rotation affects the view only. Right-click to toggle a
 favorite, set ratings, add album memberships or move selected photos to catalog Trash. Thumbnail size
 and theme controls are in the toolbar. Folders are monitored by default, with periodic reconciliation. Discovery and indexing run in the background with a progress bar. Cancel indexing stops after the current file; completed records remain usable.

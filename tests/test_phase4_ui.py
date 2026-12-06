@@ -24,7 +24,6 @@ from focal.services.library import LibraryService
 from focal.ui.collections_view import CollectionsView, ComparePhotos
 from focal.ui.main_window import MainWindow
 from focal.ui.photo_grid import PhotoModel
-from focal.ui.photo_viewer import PhotoViewer
 from focal.ui.settings_view import SettingsDialog
 
 
@@ -78,9 +77,7 @@ def test_all_phase_four_sections_are_enabled_and_browse(
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=5000)
 
 
-def test_timeline_tree_filters_day_sections(
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_timeline_tree_filters_day_sections(qtbot: QtBot, tmp_path: Path) -> None:
     """Browse a month by capture day and open the clicked photo in the scoped viewer."""
     # Arrange
     root, cache = tmp_path / "photos", tmp_path / "cache"
@@ -131,20 +128,6 @@ def test_timeline_tree_filters_day_sections(
     ]
 
     # Arrange
-    opened: list[tuple[int, str, int]] = []
-
-    def inspect_viewer(viewer: PhotoViewer) -> int:
-        """Wait for each requested original and record the viewer position and date."""
-        qtbot.waitUntil(lambda: not viewer.decode_jobs)
-        if viewer.current is not None:
-            opened.append((viewer.position, viewer.current.capture[:10], viewer.total))
-            viewer.navigate(-1)
-            qtbot.waitUntil(lambda: not viewer.decode_jobs)
-            if viewer.current is not None:
-                opened.append((viewer.position, viewer.current.capture[:10], viewer.total))
-        return 0
-
-    monkeypatch.setattr(PhotoViewer, "exec", inspect_viewer)
     grid, model = timeline.days[1]
     position = grid.visualRect(model.index(0)).center()
 
@@ -152,8 +135,28 @@ def test_timeline_tree_filters_day_sections(
     qtbot.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=position)
     qtbot.mouseDClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=position)
 
+    viewer = window.viewer
+    assert viewer is not None
+    qtbot.waitUntil(lambda: viewer.current is not None)
+
     # Assert
-    assert opened == [(1, "2025:04:10", 2), (0, "2025:04:12", 2)]
+    assert viewer.position == 1 and viewer.total == 2
+    assert viewer.current is not None and viewer.current.capture.startswith("2025:04:10")
+
+    # Act
+    viewer.navigate(-1)
+    qtbot.waitUntil(lambda: not viewer.decode_jobs)
+
+    # Assert
+    assert viewer.position == 0 and viewer.total == 2
+    assert viewer.current is not None and viewer.current.capture.startswith("2025:04:12")
+
+    # Act
+    viewer.back_button.click()
+
+    # Assert
+    assert timeline.isVisible()
+    assert timeline.tree.currentItem() is april
 
     # Cleanup
     window.close()

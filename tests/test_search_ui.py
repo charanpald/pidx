@@ -57,8 +57,8 @@ def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path) -
         providers.append(provider)
         return provider
 
-    thumbnails, viewer = QThreadPool(), QThreadPool()
-    view = SearchView(SemanticService(store), thumbnails, viewer, provider_factory=factory)
+    thumbnails = QThreadPool()
+    view = SearchView(SemanticService(store), thumbnails, provider_factory=factory)
     qtbot.addWidget(view)
     view.show()
     qtbot.waitUntil(lambda: view.loaded_config and not view.jobs)
@@ -126,7 +126,6 @@ def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path) -
     # Cleanup
     view.shutdown()
     thumbnails.waitForDone()
-    viewer.waitForDone()
     view.close()
 
 
@@ -147,7 +146,7 @@ def test_metadata_only_search_without_semantic_dependencies(
     # Act
     store.favorite(store.page()[0].id)
     pool = QThreadPool()
-    view = SearchView(SemanticService(store), pool, pool)
+    view = SearchView(SemanticService(store), pool)
     qtbot.addWidget(view)
     qtbot.waitUntil(lambda: view.loaded_config and not view.jobs)
 
@@ -317,8 +316,8 @@ def test_explore_displays_ranked_photos_on_the_shared_worker(
             raise SemanticCUDAUnavailable("PyTorch is a CPU-only build.")
         return provider
 
-    search = SearchView(service, pool, pool, provider_factory=factory)
-    view = ExploreView(store, pool, pool, search.pool, search.rank_explore)
+    search = SearchView(service, pool, provider_factory=factory)
+    view = ExploreView(store, pool, search.pool, search.rank_explore)
     qtbot.addWidget(search)
     qtbot.addWidget(view)
 
@@ -389,12 +388,10 @@ def test_search_and_explore_while_embeddings_are_committed(
     view = SearchView(
         SemanticService(store, use_faiss=False),
         pool,
-        pool,
         provider_factory=lambda _: ExploreCLIP(),
     )
     explore = ExploreView(
         store,
-        pool,
         pool,
         view.pool,
         view.rank_explore,

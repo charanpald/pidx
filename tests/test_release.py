@@ -180,7 +180,7 @@ def test_places_search_and_keyboard_navigation(qtbot: QtBot, tmp_path: Path) -> 
         second.latitude, second.longitude = -33.86785, 151.20732
         selected_photo_id = second.id
     pool = QThreadPool()
-    view = PlacesView(store, pool, pool)
+    view = PlacesView(store, pool)
     qtbot.addWidget(view)
     view.show()
 

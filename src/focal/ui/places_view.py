@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from PySide6.QtCore import QLocale, QModelIndex, QSignalBlocker, Qt, QThreadPool
+from PySide6.QtCore import QLocale, QSignalBlocker, Qt, QThreadPool
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -23,7 +23,6 @@ from focal.core.search import SearchFilters
 from focal.database.store import Store
 from focal.services.places import PlaceGroup, PlacesService
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
-from focal.ui.photo_viewer import PhotoViewer
 
 
 class PlacesView(QWidget):
@@ -33,12 +32,11 @@ class PlacesView(QWidget):
         self,
         store: Store,
         pool: QThreadPool,
-        viewer_pool: QThreadPool,
         parent: QWidget | None = None,
     ) -> None:
         """Build a searchable, keyboard-accessible picker and its associated photo gallery."""
         super().__init__(parent)
-        self.store, self.pool, self.viewer_pool = store, pool, viewer_pool
+        self.pool = pool
         self.service = PlacesService(store)
         self.jobs: set[Job] = set()
         self.generation = 0
@@ -76,7 +74,6 @@ class PlacesView(QWidget):
         self.model.failure.connect(self.error)
         self.grid = PhotoGrid(self.model)
         self.grid.setAccessibleName("Photos in selected place")
-        self.grid.activated.connect(self.open_photo)
         gallery.addWidget(self.grid)
         content.addLayout(gallery, 3)
         layout.addLayout(content, 1)
@@ -219,16 +216,6 @@ class PlacesView(QWidget):
     def error(self, error: str) -> None:
         """Report a failed Places query."""
         QMessageBox.warning(self, "Places", error.strip().splitlines()[-1])
-
-    def open_photo(self, index: QModelIndex) -> None:
-        """Open the selected photo and navigate the full filtered location in the viewer."""
-        if index.isValid():
-            viewer = PhotoViewer(
-                [], index.row(), self.store, self.viewer_pool, self, browse=self.model.browse()
-            )
-            viewer.exec()
-            viewer.deleteLater()
-            self.model.refresh()
 
     def shutdown(self) -> None:
         """Discard pending locality results during application shutdown."""

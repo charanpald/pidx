@@ -9,7 +9,7 @@ from concurrent.futures import CancelledError
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtWidgets
 from PySide6.QtCore import QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -41,7 +41,6 @@ from focal.core.job_journal import JobJournal
 from focal.core.jobs import Job
 from focal.core.search import SearchFilters
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
-from focal.ui.photo_viewer import PhotoViewer
 from focal.ui.semantic_settings import SemanticSettings
 
 
@@ -56,14 +55,12 @@ class SearchView(QWidget):
         self,
         service: SemanticService,
         thumbnail_pool: QThreadPool,
-        viewer_pool: QThreadPool,
         parent: QtWidgets.QWidget | None = None,
         provider_factory: Callable[[SemanticConfig], EmbeddingProvider] = OpenCLIPProvider,
     ) -> None:
         """Bind paired local encoding and filtered browsing to dedicated serialized work."""
         super().__init__(parent)
         self.service, self.provider_factory = service, provider_factory
-        self.viewer_pool = viewer_pool
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.live_pool = QThreadPool(self)
@@ -163,7 +160,6 @@ class SearchView(QWidget):
         self.model.ranked_ids = ()
         self.model.failure.connect(self.error)
         self.grid = PhotoGrid(self.model)
-        self.grid.activated.connect(self.open_photo)
         layout.addWidget(self.grid, 1)
         job = Job(
             lambda cancel, progress: (
@@ -542,24 +538,6 @@ class SearchView(QWidget):
         job.signals.result.connect(ready)
         self.search_job = job
         self.track(job, live=live)
-
-    def open_photo(self, index: QtCore.QModelIndex) -> None:
-        """Open the selected row with navigation across the full filtered catalog."""
-        if index.isValid():
-            browse = dict(
-                query="",
-                favorites=False,
-                sort="capture",
-                person_id=None,
-                filters=self.model.filters,
-                ranked_ids=self.model.ranked_ids,
-            )
-            viewer = PhotoViewer(
-                [], index.row(), self.service.store, self.viewer_pool, self, browse=browse
-            )
-            viewer.exec()
-            viewer.deleteLater()
-            self.model.refresh()
 
     def cancel(self, resume: bool = False) -> None:
         """Request cancellation after the current non-interruptible operation."""

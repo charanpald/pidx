@@ -6,14 +6,13 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import CancelledError
 
-from PySide6.QtCore import QModelIndex, QThreadPool, QTimer
+from PySide6.QtCore import QThreadPool, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from focal.ai.explore import ExploreResult
 from focal.core.jobs import Job
 from focal.database.store import Store
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
-from focal.ui.photo_viewer import PhotoViewer
 
 
 class ExploreView(QWidget):
@@ -23,7 +22,6 @@ class ExploreView(QWidget):
         self,
         store: Store,
         pool: QThreadPool,
-        viewer_pool: QThreadPool,
         semantic_pool: QThreadPool,
         rank: Callable[[threading.Event, bool], ExploreResult | None],
         parent: QWidget | None = None,
@@ -32,7 +30,7 @@ class ExploreView(QWidget):
     ) -> None:
         """Bind ranking to the semantic worker or its read pool during active indexing."""
         super().__init__(parent)
-        self.store, self.viewer_pool, self.semantic_pool = store, viewer_pool, semantic_pool
+        self.semantic_pool = semantic_pool
         self.rank, self.live_worker = rank, live_worker
         self.refresh_pending = False
         self.jobs: set[Job] = set()
@@ -60,7 +58,6 @@ class ExploreView(QWidget):
         self.model.failure.connect(self.error)
         self.grid = PhotoGrid(self.model)
         self.grid.setAccessibleName("Explore photo results")
-        self.grid.activated.connect(self.open_photo)
         layout.addWidget(self.grid, 1)
 
     def reload(self) -> None:
@@ -137,16 +134,6 @@ class ExploreView(QWidget):
         self.refresh_pending = False
         for job in self.jobs:
             job.cancel.set()
-
-    def open_photo(self, index: QModelIndex) -> None:
-        """Navigate the current Explore ranking from the activated photo."""
-        if index.isValid():
-            viewer = PhotoViewer(
-                [], index.row(), self.store, self.viewer_pool, self, browse=self.model.browse()
-            )
-            viewer.exec()
-            viewer.deleteLater()
-            self.model.refresh()
 
     def shutdown(self) -> None:
         """Stop new ranking work and cancel any pending Explore refresh."""

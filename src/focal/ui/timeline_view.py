@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from itertools import groupby
 
-from PySide6.QtCore import QDate, QLocale, QModelIndex, QSignalBlocker, Qt, QThreadPool
+from PySide6.QtCore import QDate, QLocale, QModelIndex, QSignalBlocker, Qt, QThreadPool, Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -26,7 +26,6 @@ from focal.core.search import SearchFilters
 from focal.database.store import Photo, Store
 from focal.services.library import Collection, LibraryService
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
-from focal.ui.photo_viewer import PhotoViewer
 
 YEARS_PER_PAGE = 20
 PHOTOS_PER_PAGE = 100
@@ -71,12 +70,12 @@ class DayGrid(PhotoGrid):
 class TimelineView(QWidget):
     """Show an expandable date tree and bounded pages of caption-free photos by day."""
 
-    def __init__(
-        self, store: Store, pool: QThreadPool, viewer_pool: QThreadPool, parent: QWidget
-    ) -> None:
+    photoRequested = Signal(int, dict)
+
+    def __init__(self, store: Store, pool: QThreadPool, parent: QWidget) -> None:
         """Bind the timeline to local catalog queries and the shared viewer pool."""
         super().__init__(parent)
-        self.store, self.pool, self.viewer_pool = store, pool, viewer_pool
+        self.store, self.pool = store, pool
         self.library = LibraryService(store)
         self.jobs: set[Job] = set()
         self.tree_job: Job | None = None
@@ -314,17 +313,7 @@ class TimelineView(QWidget):
     def open_photo(self, index: QModelIndex, day_offset: int, filters: SearchFilters) -> None:
         """Open the viewer across all photos in scope, including other pages and date sections."""
         if index.isValid():
-            viewer = PhotoViewer(
-                [],
-                day_offset + index.row(),
-                self.store,
-                self.viewer_pool,
-                self,
-                browse={"filters": filters},
-            )
-            viewer.exec()
-            viewer.deleteLater()
-            self.load_photos()
+            self.photoRequested.emit(day_offset + index.row(), {"filters": filters})
 
     def error(self, message: str) -> None:
         """Show a local catalog error in the Timeline status area."""

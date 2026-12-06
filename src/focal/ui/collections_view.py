@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import CancelledError
 
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import QRectF, Qt, QThreadPool, Signal
 from PySide6.QtGui import QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
@@ -31,7 +31,6 @@ from focal.database.store import Photo, Store
 from focal.services.duplicates import DuplicateService
 from focal.services.library import Collection, LibraryService
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
-from focal.ui.photo_viewer import PhotoViewer
 
 
 class ComparisonPreview(QWidget):
@@ -221,7 +220,6 @@ class CollectionsView(QWidget):
         self.grid.setAccessibleName(f"{mode} photos")
         self.list.setAccessibleName(f"{mode} groups")
         self.kind.setAccessibleName("Duplicate matching method")
-        self.grid.activated.connect(self.open_photo)
         body.addWidget(self.grid, 3)
         layout.addLayout(body, 1)
         self.left.setVisible(mode != "Trash")
@@ -474,16 +472,6 @@ class CollectionsView(QWidget):
 
         job.signals.result.connect(ready)
         self.track(job)
-
-    def open_photo(self, index: QtCore.QModelIndex) -> None:
-        """Open the selected row with navigation across the full filtered catalog."""
-        if index.isValid():
-            viewer = PhotoViewer(
-                [], index.row(), self.store, self.viewer_pool, self, browse=self.model.browse()
-            )
-            viewer.exec()
-            viewer.deleteLater()
-            self.reload()
 
     def cancel(self, resume: bool = False) -> None:
         """Request cancellation after the current non-interruptible operation."""

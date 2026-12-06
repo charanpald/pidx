@@ -3,7 +3,6 @@
 import threading
 from pathlib import Path
 
-import pytest
 from PIL import Image
 from PySide6.QtCore import QThreadPool
 from pytestqt.qtbot import QtBot
@@ -13,17 +12,15 @@ from test_semantic import FakeCLIP
 from focal.ai.embeddings import SemanticConfig, save_semantic_config
 from focal.ai.semantic_search import SemanticService
 from focal.core.scanner import scan
+from focal.core.settings import AppConfig
 from focal.database.store import Photo, Store
 from focal.services.tags import TagService
 from focal.ui.autotags_view import AutotagsView
 from focal.ui.main_window import MainWindow
-from focal.ui.photo_viewer import PhotoViewer
 from focal.ui.search_view import SearchView
 
 
-def test_autotags_groups_visible_ai_labels_and_browses_group(
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_autotags_groups_visible_ai_labels_and_browses_group(qtbot: QtBot, tmp_path: Path) -> None:
     """Keep counts, grid rows, and viewer navigation in agreement for visible AI labels."""
 
     # Arrange
@@ -52,27 +49,26 @@ def test_autotags_groups_visible_ai_labels_and_browses_group(
     service.review(photos[0].id, dog_id, accepted=True)
     for photo in photos[:6]:
         service.add(photo.id, "Manual")
-    window = MainWindow(store, cache)
+    window = MainWindow(store, cache, AppConfig(monitoring=False))
     qtbot.addWidget(window)
     view = window.autotags_view
     names = [window.sidebar.item(i).text() for i in range(window.sidebar.count())]
-    opened: list[tuple[int, int]] = []
-
-    def inspect_viewer(viewer: PhotoViewer) -> int:
-        """Capture the decoded photo and count for the viewer's selected filter."""
-        qtbot.waitUntil(lambda: not viewer.jobs)
-        if viewer.current is not None:
-            opened.append((viewer.current.id, viewer.total))
-        return 0
-
-    monkeypatch.setattr(PhotoViewer, "exec", inspect_viewer)
 
     # Act
     window.show()
     window.sidebar.setCurrentRow(names.index("Autotags"))
     qtbot.waitUntil(lambda: view.model.total == 6)
     view.grid.activated.emit(view.model.index(0, 0))
-    qtbot.waitUntil(lambda: view.model.total == 6)
+    viewer = window.viewer
+    assert viewer is not None
+    qtbot.waitUntil(lambda: viewer.current is not None)
+
+    # Assert
+    assert viewer.current is not None and viewer.current.id == photos[0].id
+    assert viewer.total == 6
+
+    # Act
+    viewer.back_button.click()
 
     # Assert
     assert view.isVisible()
@@ -80,7 +76,6 @@ def test_autotags_groups_visible_ai_labels_and_browses_group(
     assert view.groups.item(0).text() == "Dog · 6"
     assert view.groups.item(1).text() == "Cat · 5"
     assert {photo.id for photo in view.model.photos} == {photo.id for photo in photos[:6]}
-    assert opened == [(photos[0].id, 6)]
 
     # Act
     photo = photos[5]
@@ -144,10 +139,9 @@ def test_autotags_shows_committed_groups_before_indexing_finishes(
     search = SearchView(
         SemanticService(store, use_faiss=False),
         pool,
-        pool,
         provider_factory=lambda config: PausingEncoder(),
     )
-    view = AutotagsView(TagService(store), pool, pool)
+    view = AutotagsView(TagService(store), pool)
     qtbot.addWidget(search)
     qtbot.addWidget(view)
     search.indexingStarted.connect(view.track_indexing)

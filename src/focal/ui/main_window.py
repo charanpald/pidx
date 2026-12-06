@@ -24,9 +24,11 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSlider,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from focal import __version__
 from focal.ai.faces import FaceService
@@ -98,9 +100,15 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("pidx · Your photos, at home")
         self.resize(1240, 820)
         self.setAcceptDrops(True)
-        central = QWidget()
-        self.setCentralWidget(central)
-        layout = QHBoxLayout(central)
+        self.pages = QStackedWidget()
+        self.setCentralWidget(self.pages)
+        self.library_page = QWidget()
+        self.pages.addWidget(self.library_page)
+        self.viewer: PhotoViewer | None = None
+        self.retired_viewers: set[PhotoViewer] = set()
+        self.gallery_focus: QWidget | None = None
+        self.gallery_fullscreen = False
+        layout = QHBoxLayout(self.library_page)
         layout.setContentsMargins(12, 12, 24, 14)
         layout.setSpacing(24)
         self.sidebar_panel = QWidget()
@@ -177,7 +185,6 @@ class MainWindow(QMainWindow):
         self.model = PhotoModel(store, self.pool)
         self.model.failure.connect(self.show_error)
         self.grid = PhotoGrid(self.model)
-        self.grid.activated.connect(self.open_photo)
         self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.context_menu)
         self.empty = QWidget()
@@ -214,7 +221,7 @@ class MainWindow(QMainWindow):
         self.people_view.openFacePhoto.connect(self.open_face_photo)
         self.people_view.changed.connect(self.refresh)
         content.addWidget(self.people_view, 1)
-        self.search_view = SearchView(SemanticService(store), self.pool, self.viewer_pool, self)
+        self.search_view = SearchView(SemanticService(store), self.pool, self)
         self.search_view.setVisible(False)
         self.apply_ai_pause()
         content.addWidget(self.search_view, 1)
@@ -222,13 +229,13 @@ class MainWindow(QMainWindow):
             name: CollectionsView(name, store, self.pool, self.viewer_pool, self)
             for name in ("Albums", "Duplicates", "Trash")
         }
-        self.places_view = PlacesView(store, self.pool, self.viewer_pool, self)
-        self.timeline_view = TimelineView(store, self.pool, self.viewer_pool, self)
-        self.autotags_view = AutotagsView(TagService(store), self.pool, self.viewer_pool, self)
+        self.places_view = PlacesView(store, self.pool, self)
+        self.timeline_view = TimelineView(store, self.pool, self)
+        self.timeline_view.photoRequested.connect(self.show_photo)
+        self.autotags_view = AutotagsView(TagService(store), self.pool, self)
         self.explore_view = ExploreView(
             store,
             self.pool,
-            self.viewer_pool,
             self.search_view.pool,
             self.search_view.rank_explore,
             self,
@@ -282,6 +289,7 @@ class MainWindow(QMainWindow):
             self.explore_view.grid,
             *(view.grid for view in self.collections.values()),
         ]:
+            grid.activated.connect(self.open_photo)
             grid.resize_thumbnails(slider.value())
             slider.valueChanged.connect(grid.resize_thumbnails)
         self.timeline_view.resize_thumbnails(slider.value())
@@ -563,6 +571,7 @@ class MainWindow(QMainWindow):
             or any(view.jobs for view in self.extra_views.values())
             or self.pool.activeThreadCount()
             or self.viewer_pool.activeThreadCount()
+            or self.retired_viewers
         )
 
     def settings_dialog(self) -> None:
@@ -1001,19 +1010,68 @@ class MainWindow(QMainWindow):
 
     def open_photo(self, index: QtCore.QModelIndex) -> None:
         """Open the selected row with navigation across the full filtered catalog."""
-        if index.isValid():
-            self.show_photo(index.row(), self.model.browse())
+        model = index.model()
+        if index.isValid() and isinstance(model, PhotoModel):
+            self.show_photo(index.row(), model.browse())
 
     def open_face_photo(self, photo_id: int) -> None:
         """Open the original directly by photo ID, including from face review."""
         self.show_photo(0, {"ranked_ids": (photo_id,)})
 
     def show_photo(self, position: int, browse: dict[str, object]) -> None:
-        """Open the full-resolution viewer for one position and refresh after edits."""
-        viewer = PhotoViewer([], position, self.store, self.viewer_pool, self, browse=browse)
-        viewer.exec()
-        viewer.deleteLater()
-        self.refresh()
+        """Open the original on a separate page of this window, preserving the gallery."""
+        if self.closing or self.viewer is not None:
+            return
+        self.gallery_focus = self.focusWidget()
+        self.gallery_fullscreen = self.isFullScreen()
+        viewer = PhotoViewer(
+            [], position, self.store, self.viewer_pool, self.pages, browse=browse, embedded=True
+        )
+        self.viewer = viewer
+        viewer.backRequested.connect(self.return_to_gallery)
+        self.pages.addWidget(viewer)
+        self.pages.setCurrentWidget(viewer)
+        viewer.update_fullscreen_button()
+        viewer.canvas.setFocus()
+
+    def return_to_gallery(self) -> None:
+        """Restore the gallery immediately and retire the viewer after its jobs finish."""
+        viewer = self.viewer
+        if viewer is None:
+            return
+        self.viewer = None
+        viewer.cancel_decode()
+        self.pages.setCurrentWidget(self.library_page)
+        self.pages.removeWidget(viewer)
+        if not self.closing:
+            if self.isFullScreen() != self.gallery_fullscreen:
+                self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
+            focus = self.gallery_focus
+            if focus is not None and isValid(focus) and focus.isVisible():
+                focus.setFocus()
+        self.gallery_focus = None
+        self.retired_viewers.add(viewer)
+
+        def dispose() -> None:
+            """Release the finished viewer and refresh catalog changes from its favorite action."""
+            self.retired_viewers.discard(viewer)
+            if viewer.favorite_changes and not self.closing:
+                for model in (
+                    self.model,
+                    self.search_view.model,
+                    self.places_view.model,
+                    self.autotags_view.model,
+                    self.explore_view.model,
+                    *(view.model for view in self.collections.values()),
+                    *(model for _, model in self.timeline_view.days),
+                ):
+                    model.update_favorites(viewer.favorite_changes)
+            viewer.deleteLater()
+
+        if viewer.jobs:
+            viewer.drained.connect(dispose)
+        else:
+            dispose()
 
     def context_menu(self, point: QtCore.QPoint) -> None:
         """Expose non-destructive actions for the current selection snapshot."""
@@ -1086,6 +1144,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         """Defer closing until referenced background jobs have finished safely."""
         self.closing = True
+        self.return_to_gallery()
         self.monitor.stop()
         self.cache_timer.stop()
         for view in self.extra_views.values():

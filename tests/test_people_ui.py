@@ -233,9 +233,7 @@ def test_people_sort_by_face_count_and_thumbnails_by_capture_date(
     view.pool.waitForDone()
 
 
-def test_people_photos_filter_and_viewer(
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_people_photos_filter_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     """Open a face's original and verify person-scoped browsing."""
 
     # Arrange
@@ -260,17 +258,6 @@ def test_people_photos_filter_and_viewer(
     assert window.showing_people
 
     # Arrange
-    opened: list[tuple[int, int, int]] = []
-
-    def inspect_viewer(viewer: PhotoViewer) -> int:
-        """Wait for the original image and record its identity and scene dimensions."""
-        qtbot.waitUntil(lambda: viewer.current is not None)
-        photo = viewer.current
-        assert photo is not None
-        opened.append((photo.id, int(viewer.scene.width()), int(viewer.scene.height())))
-        return 0
-
-    monkeypatch.setattr(PhotoViewer, "exec", inspect_viewer)
     faces = window.people_view.faces
     qtbot.waitUntil(lambda: faces.count() == 2)
     expected_id = service.faces(person_id=person.id)[1].photo_id
@@ -281,15 +268,21 @@ def test_people_photos_filter_and_viewer(
     qtbot.mouseClick(faces.viewport(), Qt.MouseButton.LeftButton, pos=position)
 
     # Assert
-    assert not opened
+    assert window.viewer is None
 
     # Act
     qtbot.mouseDClick(faces.viewport(), Qt.MouseButton.LeftButton, pos=position)
+    embedded = window.viewer
+    assert embedded is not None
+    qtbot.waitUntil(lambda: embedded.current is not None)
 
     # Assert
-    assert opened == [(expected.id, expected.width, expected.height)]
+    assert embedded.current is not None and embedded.current.id == expected.id
+    assert embedded.scene.width() == expected.width
+    assert embedded.scene.height() == expected.height
 
     # Act
+    embedded.back_button.click()
     window.browse_person(person.id, person.name)
     qtbot.waitUntil(lambda: window.model.total == 2)
 

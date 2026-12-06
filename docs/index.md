@@ -38,9 +38,10 @@ and TIFF are supported. RAW decoding is unavailable.
 
 1. Click **Add folder** or drop a directory into the window. Photos appear as
    pidx indexes them in the background.
-2. Double-click a photo or press **Enter** to open the viewer. Use the arrow
+2. Double-click a photo or press **Enter** to open it in the main window. Use the arrow
    keys to move between photos, the mouse wheel to zoom, and dragging to pan.
-   **F11** toggles full screen and **Escape** exits it. Rotation affects the view.
+   **F11** toggles full screen. **Escape** exits full screen or returns to thumbnails.
+   The **Back** button returns to the gallery. Rotation affects the view.
 3. Right-click selected photos in the grid to set favorites or ratings, add them
    to albums, or move them to catalog Trash. Restore them from **Trash**.
 

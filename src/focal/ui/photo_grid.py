@@ -235,6 +235,18 @@ class PhotoModel(QAbstractListModel):
         job.signals.error.connect(failed)
         self.track(job, 5)
 
+    def update_favorites(self, values: dict[int, bool]) -> None:
+        """Update cached favorite badges without resetting selection, scroll, or thumbnails."""
+        if self.favorites or (self.filters is not None and self.filters.favorites):
+            self.refresh()
+            return
+        for page, photos in self.pages.items():
+            for offset, photo in enumerate(photos):
+                if photo.id in values and photo.favorite != values[photo.id]:
+                    photo.favorite = values[photo.id]
+                    index = self.index(page * PAGE_SIZE + offset)
+                    self.dataChanged.emit(index, index)
+
     def refresh(self) -> None:
         """Refresh the current filtered catalog view asynchronously."""
         for job in self.jobs:

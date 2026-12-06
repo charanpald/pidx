@@ -337,7 +337,8 @@ optional ExifTool, face recognition and semantic indexing.
 
 ## Photo viewer controls
 
-The photo viewer shows the image and Previous, Next, Fit, 1:1, Rotate view and Favorite.
+The photo viewer opens inside the main window and its Back button returns to the same gallery.
+It shows the image and Previous, Next, Fit, 1:1, Rotate view and Favorite.
 Ratings and album assignment are available from the library grid. Metadata, face boxes and
 tag review are no longer shown in the viewer.
 

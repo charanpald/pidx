@@ -14,6 +14,7 @@ from pytestqt.qtbot import QtBot
 from test_core import dataset
 
 from focal.core.scanner import scan
+from focal.core.settings import AppConfig
 from focal.database.store import Store
 from focal.ui.main_window import MainWindow
 from focal.ui.photo_viewer import PhotoViewer
@@ -82,50 +83,64 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
 
 
 def test_viewer_fullscreen_controls(qtbot: QtBot, tmp_path: Path) -> None:
-    """Expand a parented viewer to screen size and restore its windowed geometry."""
+    """Open in the main window, handle fullscreen, and restore the selected thumbnail."""
 
     # Arrange
     root = tmp_path / "photos"
-    dataset(root, 1)
+    dataset(root)
     store = Store(tmp_path / "library.sqlite")
-    scan(store, root, tmp_path / "cache", threading.Event())
-    parent = QtWidgets.QMainWindow()
-    parent.show()
-    pool = QThreadPool()
-    viewer = PhotoViewer(store.page(), 0, store, pool, parent)
-    qtbot.addWidget(parent)
-    viewer.resize(520, 400)
-    viewer.show()
-    qtbot.waitUntil(lambda: viewer.current is not None and not viewer.jobs)
-    windowed_size = viewer.size()
-    screen_size = viewer.screen().geometry().size()
+    cache = tmp_path / "cache"
+    scan(store, root, cache, threading.Event())
+    window = MainWindow(store, cache, AppConfig(monitoring=False))
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: window.model.total == 4)
+    thumbnail = window.model.index(1)
+    window.grid.setCurrentIndex(thumbnail)
+    window.grid.setFocus()
+    windowed_size = window.size()
+    screen_size = window.screen().geometry().size()
 
     # Act
+    qtbot.keyClick(window.grid, QtCore.Qt.Key.Key_Return)
+    viewer = window.viewer
+    assert viewer is not None
+    qtbot.waitUntil(lambda: viewer.current is not None)
     viewer.fullscreen_button.click()
+    qtbot.waitUntil(lambda: window.isFullScreen() and window.size() == screen_size)
 
     # Assert
-    assert viewer.windowType() == QtCore.Qt.WindowType.Window
-    qtbot.waitUntil(lambda: viewer.isFullScreen() and viewer.size() == screen_size)
+    assert viewer.window() is window
+    assert not viewer.isWindow()
+    assert not window.grid.isVisible()
     assert viewer.fullscreen_button.text() == "Exit full screen"
 
     # Act
     qtbot.keyClick(viewer.canvas, QtCore.Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: not window.isFullScreen() and window.size() == windowed_size)
 
     # Assert
-    qtbot.waitUntil(lambda: not viewer.isFullScreen() and viewer.size() == windowed_size)
     assert viewer.isVisible()
     assert viewer.fullscreen_button.text() == "Full screen"
 
     # Act
-    qtbot.keyClick(viewer, QtCore.Qt.Key.Key_F11)
+    viewer.favorite_button.click()
+    qtbot.waitUntil(lambda: bool(viewer.favorite_changes))
+    qtbot.keyClick(viewer.canvas, QtCore.Qt.Key.Key_F11)
+    qtbot.waitUntil(window.isFullScreen)
+    viewer.back_button.click()
+    qtbot.waitUntil(lambda: not window.isFullScreen() and not window.retired_viewers)
+    updated = window.model.photo_at(1)
 
     # Assert
-    qtbot.waitUntil(lambda: viewer.isFullScreen() and viewer.size() == screen_size)
+    assert window.viewer is None
+    assert window.grid.isVisible()
+    assert window.grid.currentIndex() == thumbnail
+    assert updated is not None and updated.favorite
 
     # Cleanup
-    viewer.close()
-    parent.close()
-    pool.waitForDone()
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible())
 
 
 def test_sidebar_toggle_preserves_current_view(qtbot: QtBot, tmp_path: Path) -> None:

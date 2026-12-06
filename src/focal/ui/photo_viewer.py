@@ -7,10 +7,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
-from PySide6.QtCore import QEvent, Qt, QThreadPool, QTimer
+from PySide6.QtCore import QEvent, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QDialog,
     QGraphicsScene,
     QGraphicsView,
     QHBoxLayout,
@@ -44,8 +43,11 @@ class Canvas(QGraphicsView):
             self.scale(factor, factor)
 
 
-class PhotoViewer(QDialog):
+class PhotoViewer(QtWidgets.QWidget):
     """Display and navigate originals in the current filtered library."""
+
+    backRequested = Signal()
+    drained = Signal()
 
     def __init__(
         self,
@@ -55,10 +57,13 @@ class PhotoViewer(QDialog):
         pool: QThreadPool,
         parent: QtWidgets.QWidget | None = None,
         browse: dict | None = None,
+        *,
+        embedded: bool = False,
     ) -> None:
         """Bind filtered navigation and view controls to background original-image decoding."""
-        # Some window managers ignore fullscreen requests from native dialog windows.
-        super().__init__(parent, Qt.WindowType.Window)
+        super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Window)
+        self.embedded = embedded
+        self.favorite_changes: dict[int, bool] = {}
         self.photos, self.position, self.store, self.pool = photos, position, store, pool
         self.browse = browse
         self.current: Photo | None = None
@@ -73,6 +78,11 @@ class PhotoViewer(QDialog):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(10)
         toolbar = QHBoxLayout()
+        if embedded:
+            self.back_button = QPushButton(ui_icon("back", self.palette()), "Back")
+            self.back_button.setToolTip("Return to thumbnails (Escape)")
+            self.back_button.clicked.connect(self.backRequested)
+            toolbar.addWidget(self.back_button)
         self.scene = QGraphicsScene(self)
         self.canvas = Canvas(self.scene)
         self.canvas.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
@@ -112,20 +122,31 @@ class PhotoViewer(QDialog):
 
     def toggle_fullscreen(self) -> None:
         """Toggle full screen while preserving the viewer's other window state flags."""
-        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
+        window = self.window()
+        window.setWindowState(window.windowState() ^ Qt.WindowState.WindowFullScreen)
+        self.update_fullscreen_button()
+
+    def update_fullscreen_button(self) -> None:
+        """Reflect the fullscreen state of the window displaying this viewer."""
+        self.fullscreen_button.setText(
+            "Exit full screen" if self.window().isFullScreen() else "Full screen"
+        )
 
     def changeEvent(self, event: QEvent) -> None:
-        """Update the toolbar label when Qt reports a window state change."""
+        """Update fullscreen feedback for standalone viewer windows."""
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
-            self.fullscreen_button.setText(
-                "Exit full screen" if self.isFullScreen() else "Full screen"
-            )
+            self.update_fullscreen_button()
 
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
-        """Return from full screen on Escape before allowing Escape to close the viewer."""
-        if event.key() == Qt.Key.Key_Escape and self.isFullScreen():
-            self.toggle_fullscreen()
+        """Exit fullscreen on Escape, then return to the gallery on the next Escape."""
+        if event.key() == Qt.Key.Key_Escape:
+            if self.window().isFullScreen():
+                self.toggle_fullscreen()
+            elif self.embedded:
+                self.backRequested.emit()
+            else:
+                self.close()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -204,6 +225,8 @@ class PhotoViewer(QDialog):
             """Release completed worker state and update the available controls."""
             self.jobs.discard(job)
             self.decode_jobs.discard(job)
+            if not self.jobs:
+                self.drained.emit()
 
         job.signals.finished.connect(finished)
         self.jobs.add(job)
@@ -242,6 +265,7 @@ class PhotoViewer(QDialog):
 
         def ready(value: bool) -> None:
             """Apply a completed worker result only to the current view generation."""
+            self.favorite_changes[photo.id] = value
             photo.favorite = value
             if self.current is photo:
                 self.show_favorite(value)
@@ -251,6 +275,8 @@ class PhotoViewer(QDialog):
             self.busy = False
             self.favorite_button.setEnabled(self.current is not None)
             self.jobs.discard(job)
+            if not self.jobs:
+                self.drained.emit()
 
         job.signals.result.connect(ready)
         job.signals.error.connect(
@@ -260,21 +286,15 @@ class PhotoViewer(QDialog):
         self.jobs.add(job)
         self.pool.start(job, 20)
 
-    def reject(self) -> None:
-        """Cancel dialog work and wait until workers can release their references safely."""
-        if self.jobs:
-            for job in self.decode_jobs:
-                job.cancel.set()
-            self.generation += 1
-            QTimer.singleShot(50, self.reject)
-            return
-        super().reject()
-
-    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        """Defer closing until referenced background jobs have finished safely."""
+    def cancel_decode(self) -> None:
+        """Invalidate and cancel image reads while allowing catalog edits to finish."""
         for job in self.decode_jobs:
             job.cancel.set()
         self.generation += 1
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        """Defer closing until referenced background jobs have finished safely."""
+        self.cancel_decode()
         if self.jobs:
             event.ignore()
             QTimer.singleShot(50, self.close)

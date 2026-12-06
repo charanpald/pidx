@@ -47,7 +47,7 @@ def shortcut_text() -> str:
     """Describe the supported application, grid, and viewer keyboard shortcuts."""
     return "\n".join(f"{QKeySequence(key).toString()}: {label}" for label, key in SHORTCUTS) + (
         "\n\nPhoto grid: arrows to move, Enter to open, Ctrl/Shift to select.\n"
-        "Viewer: Left/Right for previous/next; F11 toggles full screen; Escape exits full screen or closes.\n"
+        "Viewer: Left/Right for previous/next; F11 toggles full screen; Escape exits full screen or returns to thumbnails.\n"
         "Wheel zooms; drag pans.\n"
         "Tab/Shift+Tab moves between controls; Space activates the focused button."
     )

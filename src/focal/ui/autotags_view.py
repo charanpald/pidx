@@ -1,6 +1,6 @@
 """Browse local AI tag groups without changing catalog decisions."""
 
-from PySide6.QtCore import QModelIndex, QSignalBlocker, Qt, QThreadPool, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QThreadPool, QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -14,7 +14,6 @@ from focal.core.jobs import Job
 from focal.core.search import SearchFilters
 from focal.services.tags import AutotagGroup, TagService
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
-from focal.ui.photo_viewer import PhotoViewer
 
 
 class AutotagsView(QWidget):
@@ -24,12 +23,11 @@ class AutotagsView(QWidget):
         self,
         service: TagService,
         pool: QThreadPool,
-        viewer_pool: QThreadPool,
         parent: QWidget | None = None,
     ) -> None:
         """Connect the group picker to background catalog queries and filtered navigation."""
         super().__init__(parent)
-        self.service, self.pool, self.viewer_pool = service, pool, viewer_pool
+        self.service, self.pool = service, pool
         self.jobs: set[Job] = set()
         self.generation = 0
         self.visible_groups: list[AutotagGroup] = []
@@ -52,7 +50,6 @@ class AutotagsView(QWidget):
         self.model.failure.connect(self.show_error)
         self.grid = PhotoGrid(self.model)
         self.grid.setAccessibleName("Photos for selected automatic tag")
-        self.grid.activated.connect(self.open_photo)
         self.grid.hide()
         content.addWidget(self.grid, 1)
 
@@ -125,22 +122,6 @@ class AutotagsView(QWidget):
             self.model.filters = SearchFilters(autotag_id=item.data(Qt.ItemDataRole.UserRole))
             self.model.ranked_ids = None
         self.model.refresh()
-
-    def open_photo(self, index: QModelIndex) -> None:
-        """Navigate the entire selected group from the activated photo."""
-        if index.isValid():
-            viewer = PhotoViewer(
-                [],
-                index.row(),
-                self.service.store,
-                self.viewer_pool,
-                self,
-                browse=self.model.browse(),
-            )
-            viewer.exec()
-            viewer.deleteLater()
-            if not self.closing:
-                self.model.refresh()
 
     def show_error(self, message: str) -> None:
         """Show a catalog query error inline while the view is still active."""

@@ -67,13 +67,10 @@ def test_indexing_starts_automatically_and_resumes_after_restart(
     def search(
         service: SemanticService,
         pool: main_window.QThreadPool,
-        viewer_pool: main_window.QThreadPool,
         parent: main_window.MainWindow,
     ) -> main_window.SearchView:
         """Construct the real widget with a deterministic offline text/image provider."""
-        return search_factory(
-            service, pool, viewer_pool, parent, provider_factory=lambda c: FakeCLIP()
-        )
+        return search_factory(service, pool, parent, provider_factory=lambda c: FakeCLIP())
 
     def index_faces(
         service: FaceService,
