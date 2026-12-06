@@ -232,7 +232,10 @@ class MainWindow(QMainWindow):
             self.search_view.pool,
             self.search_view.rank_explore,
             self,
+            live_worker=lambda: self.search_view.live_pool if self.search_view.index_job else None,
         )
+        self.search_view.indexingStarted.connect(self.autotags_view.track_indexing)
+        self.search_view.indexingStarted.connect(self.track_explore_indexing)
         self.search_view.tagsChanged.connect(self.refresh_autotags)
         self.search_view.tagsChanged.connect(self.refresh_explore)
         self.search_view.configurationChanged.connect(self.refresh_explore)
@@ -543,7 +546,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(100, lambda: self.recover_jobs(rows[1:], automatic, generation))
 
     def set_maintenance(self, active: bool) -> None:
-        """Suspend monitoring while a verified catalog restore is being staged."""
+        """Suspend folder monitoring during catalog maintenance."""
         self.maintenance_mode = active
         if active:
             self.monitor.stop()
@@ -609,6 +612,8 @@ class MainWindow(QMainWindow):
                 if dialog.retry_row:
                     self.recover_jobs([dialog.retry_row])
             self.library_changed()
+            if dialog.photos_cleared and self.showing_people:
+                self.people_view.reload()
         dialog.deleteLater()
 
     def library_changed(self) -> None:
@@ -619,6 +624,15 @@ class MainWindow(QMainWindow):
         if self.extra_section:
             self.extra_views[self.extra_section].reload()
         self.search_view.model.refresh()
+
+    def track_explore_indexing(self, job: Job) -> None:
+        """Let an open, empty Explore gallery try again as the first embeddings arrive."""
+        job.signals.indexing.connect(self.refresh_empty_explore)
+
+    def refresh_empty_explore(self, phase: str, checked: int, total: int) -> None:
+        """Refresh an empty gallery at indexing checkpoints without rescoring populated results."""
+        if checked and self.explore_view.model.ranked_ids == () and not self.explore_view.jobs:
+            self.refresh_explore()
 
     def refresh_explore(self) -> None:
         """Refresh an open Explore gallery when semantic settings or indexing change."""
@@ -1090,8 +1104,10 @@ class MainWindow(QMainWindow):
             or self.viewer_pool.activeThreadCount()
             or self.people_view.jobs
             or self.people_view.pool.activeThreadCount()
+            or self.people_view.read_pool.activeThreadCount()
             or self.search_view.jobs
             or self.search_view.pool.activeThreadCount()
+            or self.search_view.live_pool.activeThreadCount()
         ):
             self.status.setText("Finishing background work before closing…")
             event.ignore()

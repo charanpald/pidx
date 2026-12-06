@@ -43,8 +43,10 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Double-click a face thumbnail to open its original in the full photo viewer.
 - [x] Persistent locks/rejections preserved during regrouping and same-version asset regeneration.
 - [x] Person-filtered virtual photo browsing.
+- [x] Reversible person-level hiding with a review path and preserved face assignments.
 - [x] Optional enable/disable, similarity/detection thresholds, background progress and cancellation.
 - [x] Automatic face processing after folder scans while enabled; reuse of the loaded provider.
+- [x] Incremental grouping during detection and live updates in People, using the normal minimum group size.
 - [x] `0003_faces` migration preserves existing photos/favorites; tests exercise a real phase-1-only schema.
 
 Setup and licenses: [docs/FACES.md](docs/FACES.md). No pretrained weights were downloaded in this session.
@@ -77,10 +79,12 @@ is not implemented. Durable local AI job recovery is included in Phase 4.
   with a temporary CPU fallback when PyTorch cannot access CUDA.
 - [x] Configurable vocabulary, cosine cutoff and maximum AI-tag suggestions per image.
 - [x] Catalog tag review service, manual tags and protected decisions across reprocessing.
-- [x] Autotags sidebar with paginated photo browsing for AI labels on at least six visible photos.
+- [x] Autotags sidebar with paginated photo browsing for AI labels as soon as they match a visible photo.
+  Group counts and photos update while object indexing saves suggestions.
 - [x] Basic album create/assign/remove-membership controls to make album filters usable; full management is later.
 - [x] `0004_semantic` migration preserves the existing catalog, people/corrections and organization data.
 - [x] Enabled background semantic processing after scans; explicit force-rebuild from saved vectors.
+- [x] Concept queries show results from committed embeddings during indexing and refresh as work completes.
 
 Setup and limits: [docs/SEARCH.md](docs/SEARCH.md). No pretrained weights were downloaded in development.
 A generated tiny OpenCLIP checkpoint exercises the actual adapter with socket connections blocked.
@@ -96,9 +100,11 @@ Forced-kill orphan cleanup and the 100k real-photo benchmark remain outstanding;
   matching, cancellable atomic publication and two-photo comparison with fitted previews.
 - [x] Batch favorites, catalog ratings (0–5), rating sorting/filtering and batch editing.
 - [x] Recoverable catalog Trash, including records whose originals are missing; restore preserves
-  tags, albums, favorites and face corrections. No original-file deletion or permanent purge.
+  tags, albums, favorites and face corrections. Settings can move all indexed photos to Trash after
+  confirmation. No original-file deletion or permanent purge.
 - [x] GPS normalization and a searchable offline Places tree grouped by country, with galleries for
-  each locality, all geotagged photos, and outlying locations. GeoNames data is bundled.
+  each city or town, all geotagged photos, and outlying locations. Bundled GeoNames population and
+  distance estimates fold smaller nearby localities into larger urban groups.
 - [x] Debounced filesystem watches with bounded directory discovery, periodic reconciliation,
   startup reconciliation and unambiguous within-root move preservation.
 - [x] Advanced settings: library watches, CPU/GPU model setup links, worker counts, disk cache path
@@ -341,6 +347,9 @@ Enabled face and object models index automatically on startup, after successful 
 saving model settings. The toolbar's Pause AI indexing control stops both pipelines at their next
 cancellation checkpoint and retains completed work. The pause persists across restarts. Resume AI
 indexing recovers queued local jobs and runs incremental indexing for enabled models.
+Both passes process photos in descending capture order using bounded catalog pages. Face and
+semantic inference run on independent workers. An open Explore gallery can rank committed semantic
+embeddings during indexing using the shared OpenCLIP model and refreshes when indexing completes.
 
 The main window shows separate AI progress bars for face and object indexing, including cached
 photo checks. Model preparation, face grouping and vector-index builds show activity indicators.

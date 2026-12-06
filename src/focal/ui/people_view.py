@@ -5,15 +5,18 @@ from __future__ import annotations
 import sys
 import threading
 from collections.abc import Callable
+from time import monotonic
 
 from PySide6 import QtWidgets
 from PySide6.QtCore import (
     QAbstractItemModel,
     QModelIndex,
     QPersistentModelIndex,
+    QSignalBlocker,
     QSize,
     Qt,
     QThreadPool,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
@@ -97,6 +100,11 @@ class PeopleView(QWidget):
         self.provider_factory = provider_factory
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)  # Model reuse and edits/inference are serialized.
+        self.read_pool = QThreadPool(self)
+        self.read_pool.setMaxThreadCount(1)
+        self.live_refresh = QTimer(self)
+        self.live_refresh.setInterval(1500)
+        self.live_refresh.timeout.connect(self.refresh_indexed_people)
         self.jobs: set[Job] = set()
         self.mutations: set[Job] = set()
         self.running: Job | None = None
@@ -132,7 +140,9 @@ class PeopleView(QWidget):
         self.cancel_button.setEnabled(False)
         controls.addWidget(self.cancel_button)
         self.show_ignored_groups = QCheckBox("Show ignored groups")
-        self.show_ignored_groups.setToolTip("Review small groups hidden by the minimum face count")
+        self.show_ignored_groups.setToolTip(
+            "Review manually hidden people and groups below the minimum face count"
+        )
         self.show_ignored_groups.toggled.connect(self.ignored_groups_changed)
         controls.addWidget(self.show_ignored_groups)
         controls.addStretch()
@@ -190,8 +200,14 @@ class PeopleView(QWidget):
         actions = QHBoxLayout()
         self.person_actions: list[QPushButton] = []
         self.face_actions: list[QPushButton] = []
+        self.person_visibility = QPushButton("Hide person")
+        self.person_visibility.clicked.connect(self.toggle_person_visibility)
+        self.person_actions.append(self.person_visibility)
+        actions.addWidget(self.person_visibility)
+        self.browse_button = QPushButton("Photos")
+        self.browse_button.clicked.connect(self.browse)
+        actions.addWidget(self.browse_button)
         for text, callback, group in [
-            ("Photos", self.browse, self.person_actions),
             ("Merge into…", self.merge, self.person_actions),
             ("Confirm", self.confirm, self.face_actions),
             ("Split / reject", self.split, self.face_actions),
@@ -234,7 +250,7 @@ class PeopleView(QWidget):
             self.update_actions()
 
         job.signals.finished.connect(finished)
-        self.pool.start(job)
+        (self.pool if mutation else self.read_pool).start(job)
         self.update_actions()
 
     def error(self, message: str) -> None:
@@ -324,12 +340,31 @@ class PeopleView(QWidget):
             if self.provider is None or self.provider_config != config:
                 self.provider = self.provider_factory(config)
                 self.provider_config = config
+            grouped = 0
+            next_grouping = 0.0
+            first_checkpoint = min(config.minimum_faces, 16)
+
+            def checkpoint(phase: str, checked: int, total: int) -> None:
+                """Group an early sample, then periodically commit new face suggestions."""
+                nonlocal grouped, next_grouping
+                report_photos(phase, checked, total)
+                if (
+                    first_checkpoint <= checked < total
+                    and not cancel.is_set()
+                    and monotonic() >= next_grouping
+                ):
+                    report_photos("Grouping faces", checked, total)
+                    grouped += self.service.cluster(config.similarity, cancel, progress)
+                    next_grouping = monotonic() + 15
+                    if not cancel.is_set():
+                        report_photos(phase, checked, total)
+
             indexed, errors = self.service.index(
-                self.provider, cancel, progress, photo_progress=report_photos
+                self.provider, cancel, progress, photo_progress=checkpoint
             )
             if not cancel.is_set():
                 report_photos("Grouping faces", 0, 0)
-            grouped = self.service.cluster(config.similarity, cancel, progress)
+            grouped += self.service.cluster(config.similarity, cancel, progress)
             return indexed, errors, grouped
 
         def execute(
@@ -348,6 +383,7 @@ class PeopleView(QWidget):
         job = Job(execute)
         report_photos = job.signals.indexing.emit
         self.running = job
+        self.live_refresh.start()
         self.status.setText("Loading local models / processing faces…")
         job.signals.progress.connect(self.status.setText)
         job.signals.result.connect(
@@ -364,6 +400,7 @@ class PeopleView(QWidget):
         def finished() -> None:
             """Release completed worker state and update the available controls."""
             self.running = None
+            self.live_refresh.stop()
             self.update_actions()
             self.reload()
             self.changed.emit()
@@ -399,16 +436,23 @@ class PeopleView(QWidget):
             self.loaded_config and self.config.enabled and not busy and not self.index_paused
         )
         self.cancel_button.setEnabled(self.running is not None)
+        hidden = self.selected is not None and self.selected.hidden
+        self.person_visibility.setText("Restore person" if hidden else "Hide person")
         for button in self.person_actions:
             button.setEnabled(self.selected is not None and not busy)
+        self.browse_button.setEnabled(self.selected is not None and not hidden and not busy)
         for button in self.face_actions:
             button.setEnabled(bool(self.faces.selectedItems()) and not busy)
 
-    def reload(self) -> None:
+    def refresh_indexed_people(self) -> None:
+        """Read committed groups while indexing continues on the serialized writer."""
+        if self.isVisible() and self.running and self.jobs == {self.running}:
+            self.reload(live=True)
+
+    def reload(self, *, live: bool = False) -> None:
         """Load current records asynchronously and ignore obsolete view results."""
         self.generation += 1
         generation, offset = self.generation, self.offset
-        selected_id = self.selected.id if self.selected else None
         include_ignored = self.show_ignored_groups.isChecked()
 
         def read(cancel: threading.Event, progress: Callable[[str], None]) -> list[PersonCard]:
@@ -423,27 +467,37 @@ class PeopleView(QWidget):
             """Apply a completed worker result only to the current view generation."""
             if generation != self.generation:
                 return
-            self.people_records = cards[:LIMIT]
-            self.people.clear()
-            self.selected = None
-            self.faces.clear()
             self.next.setEnabled(len(cards) > LIMIT)
             self.prev.setEnabled(offset > 0)
-            for card in self.people_records:
-                item = QListWidgetItem(f"{card.name} ({card.count:,})")
-                item.setToolTip(f"Person ID {card.id} · Click or press F2 to rename")
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
-                item.setData(Qt.ItemDataRole.UserRole, card.id)
-                item.setData(PERSON_NAME_ROLE, card.name)
-                self.people.addItem(item)
+            if live and self.people_records == cards[:LIMIT]:
+                return
+            selected_id = self.selected.id if self.selected else None
+            self.people_records = cards[:LIMIT]
+            with QSignalBlocker(self.people):
+                self.people.clear()
+                for card in self.people_records:
+                    suffix = " · Hidden" if card.hidden else ""
+                    item = QListWidgetItem(f"{card.name} ({card.count:,}){suffix}")
+                    item.setToolTip(f"Person ID {card.id} · Click or press F2 to rename")
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+                    item.setData(Qt.ItemDataRole.UserRole, card.id)
+                    item.setData(PERSON_NAME_ROLE, card.name)
+                    self.people.addItem(item)
+                index = next(
+                    (i for i, card in enumerate(self.people_records) if card.id == selected_id),
+                    -1,
+                )
+                row = index if index >= 0 else (0 if cards else -1)
+                self.people.setCurrentRow(row)
+            if live and index >= 0:
+                self.selected = self.people_records[index]
+                self.reload_faces()
+            else:
+                self.select_person(row)
             if not cards:
                 self.heading.setText(
-                    "No visible groups. Choose Find faces or enable Show ignored groups to review small groups."
+                    "No visible groups. Choose Find faces or enable Show ignored groups to review hidden people and small groups."
                 )
-            index = next(
-                (i for i, card in enumerate(self.people_records) if card.id == selected_id), -1
-            )
-            self.people.setCurrentRow(index if index >= 0 else (0 if cards else -1))
             self.update_actions()
 
         job.signals.result.connect(ready)
@@ -482,7 +536,8 @@ class PeopleView(QWidget):
             return
         person = self.selected
         offset, include = self.face_offset, self.ignored.isChecked()
-        self.heading.setText(f"{person.name} ({person.count:,})")
+        state = " · Hidden" if person.hidden else ""
+        self.heading.setText(f"{person.name} ({person.count:,}){state}")
 
         def read(
             cancel: threading.Event, progress: Callable[[str], None]
@@ -510,6 +565,8 @@ class PeopleView(QWidget):
                 state = (
                     "Ignored"
                     if card.ignored
+                    else "Hidden person"
+                    if person.hidden
                     else "Below minimum"
                     if card.auto_ignored
                     else "Confirmed"
@@ -550,6 +607,12 @@ class PeopleView(QWidget):
         """Capture the current immutable filter and ordering state for navigation."""
         if self.selected:
             self.browsePerson.emit(self.selected.id, self.selected.name)
+
+    def toggle_person_visibility(self) -> None:
+        """Hide the selected person or restore them from the ignored-groups review."""
+        person = self.selected
+        if person is not None:
+            self.edit(lambda: self.service.set_person_hidden(person.id, not person.hidden))
 
     def rename(self) -> None:
         """Open the inline name editor for the selected person while edits are available."""

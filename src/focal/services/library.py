@@ -147,6 +147,14 @@ class LibraryService:
             for ids in batches(list(set(photo_ids))):
                 session.execute(update(Photo).where(Photo.id.in_(ids)).values(trashed=trashed))
 
+    def trash_all(self) -> int:
+        """Move every untrashed record, including missing photos, to Trash in one transaction."""
+        with self.store.session.begin() as session:
+            result = session.connection().execute(
+                update(Photo).where(Photo.trashed.is_(False)).values(trashed=True)
+            )
+            return result.rowcount
+
     def favorite(self, photo_ids: list[int]) -> None:
         """Toggle the catalog favorite state without changing original metadata."""
         with self.store.session.begin() as session:

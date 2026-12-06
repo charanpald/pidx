@@ -102,7 +102,7 @@ existing groups. Old settings without this option receive the default of three.
 
 Named people and groups with a non-ignored, manually confirmed/corrected face are kept visible even
 below the minimum. This protects user corrections. Manual ignores remain ignored when the minimum
-changes. Enable **Show ignored groups** in People to review hidden groups; their face thumbnails are
+changes. Enable **Show ignored groups** in People to review small groups. Their face thumbnails are
 labeled **Below minimum**. Naming, confirming, assigning or explicitly restoring faces can keep a small
 group visible. Automatic suppression does not delete detections or modify originals.
 
@@ -110,6 +110,11 @@ group visible. Automatic suppression does not delete detections or modify origin
 
 People and face thumbnails are paginated in groups of 100. The People sidebar lists the most faces first and displays the number of current, non-ignored
 detections per person. Face thumbnails appear in descending photo capture-date order. Hover over a name to see its ID.
+Select a person and choose **Hide person** to remove them from People and person-photo filters.
+To reverse it, enable **Show ignored groups**, select the hidden person, and choose **Restore person**.
+Hiding keeps the person's name, face assignments and corrections. New matches can continue to be
+assigned to the hidden person.
+
 Select one or more face thumbnails to use the correction controls. Double-click a face thumbnail to
 open its full photo.
 

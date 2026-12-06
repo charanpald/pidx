@@ -92,7 +92,7 @@ class TagService:
                 )
 
     def autotag_groups(self) -> list[AutotagGroup]:
-        """List AI labels on at least six visible photos, ordered by size and name."""
+        """List AI labels on visible photos, ordered by size and name."""
         photo_count = func.count(PhotoTag.photo_id)
         statement = (
             select(Tag.id, Tag.name, photo_count)
@@ -100,7 +100,6 @@ class TagService:
             .join(Photo, Photo.id == PhotoTag.photo_id)
             .where(visible_photo(), current_autotag())
             .group_by(Tag.id)
-            .having(photo_count > 5)
             .order_by(photo_count.desc(), Tag.key)
         )
         with self.store.session() as session:

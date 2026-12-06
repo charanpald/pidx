@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLineEdit
 from pytestqt.qtbot import QtBot
@@ -15,14 +16,65 @@ from test_core import dataset
 from test_faces import FakeProvider
 
 from focal.ai.faces import FaceService
-from focal.ai.models import FaceConfig, save_config
+from focal.ai.models import Detection, FaceConfig, save_config
 from focal.core.scanner import scan
+from focal.core.search import SearchFilters
 from focal.database.store import Face, Photo, Store
 from focal.ui.face_settings import FaceSettings
 from focal.ui.index_progress import IndexProgress
 from focal.ui.main_window import MainWindow
 from focal.ui.people_view import PeopleView
 from focal.ui.photo_viewer import PhotoViewer
+
+
+def test_people_shows_committed_groups_before_indexing_finishes(
+    qtbot: QtBot, tmp_path: Path
+) -> None:
+    """Browse a supported group and its face crops while inference is still running."""
+
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 5)
+    store = Store(tmp_path / "db")
+    scan(store, root, tmp_path / "cache", threading.Event())
+    config = FaceConfig(enabled=True, minimum_faces=3)
+    blocked, release = threading.Event(), threading.Event()
+
+    class PausingProvider(FakeProvider):
+        """Return matching faces and pause before the fourth photo commits."""
+
+        def detect(self, image: Image.Image) -> list[Detection]:
+            """Leave the first three faces available until the test releases inference."""
+            self.calls += 1
+            if self.calls == 4:
+                blocked.set()
+                if not release.wait(5):
+                    raise TimeoutError("Face inference test did not release")
+            return [Detection((0.1, 0.1, 0.6, 0.7), (1.0, 0.0, 0.0), 0.99)]
+
+    view = PeopleView(FaceService(store), provider_factory=lambda config: PausingProvider())
+    qtbot.addWidget(view)
+    view.live_refresh.setInterval(20)
+    view.show()
+    qtbot.waitUntil(lambda: view.loaded_config and not view.jobs)
+    view.config_ready(config)
+
+    try:
+        # Act
+        view.start_index()
+        qtbot.waitUntil(lambda: blocked.is_set() and view.faces.count() == 3)
+
+        # Assert
+        assert view.running is not None
+        assert [card.count for card in view.people_records] == [3]
+    finally:
+        # Cleanup
+        release.set()
+        qtbot.waitUntil(lambda: not view.jobs)
+
+    # Assert
+    assert [card.count for card in view.people_records] == [5]
+    assert not view.live_refresh.isActive()
 
 
 def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: Path) -> None:
@@ -341,4 +393,71 @@ def test_missing_optional_dependencies_disable_detection(
 
     # Act / Assert
     qtbot.waitUntil(lambda: not view.jobs)
+    view.close()
+
+
+def test_hide_person_preserves_corrections_and_can_be_undone(qtbot: QtBot, tmp_path: Path) -> None:
+    """Keep a hidden identity out of browsing and preserve its matches through regrouping."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 5)
+    store = Store(tmp_path / "catalog.sqlite")
+    save_config(store, FaceConfig(minimum_faces=1))
+    cancel = threading.Event()
+    scan(store, root, tmp_path / "cache", cancel)
+    service = FaceService(store)
+    service.index(FakeProvider(), cancel)
+    service.cluster(0.7, cancel)
+    first, _ = service.people()
+    service.rename(first.id, "Hidden identity")
+    # Leave a suggestion unlocked to verify regrouping preserves hidden memberships too.
+    with store.session.begin() as session:
+        face = session.get_one(Face, service.faces(person_id=first.id)[0].id)
+        face.locked = False
+    original_faces = service.faces(person_id=first.id)
+    view = PeopleView(service)
+    qtbot.addWidget(view)
+    view.show()
+    view.reload()
+    qtbot.waitUntil(lambda: not view.jobs and view.selected is not None)
+
+    # Act
+    view.person_visibility.click()
+    qtbot.waitUntil(lambda: not view.jobs and view.people.count() == 1)
+    service.cluster(0.7, cancel, regroup=True)
+    filtered = store.page(filters=SearchFilters(person="Hidden identity"))
+    hidden_faces = service.faces(person_id=first.id, include_ignored=True)
+    normal_faces = service.faces(person_id=first.id)
+
+    # Assert
+    assert not filtered
+    assert not normal_faces
+    assert [(face.id, face.locked, face.ignored) for face in hidden_faces] == [
+        (face.id, face.locked, face.ignored) for face in original_faces
+    ]
+
+    # Act
+    view.show_ignored_groups.setChecked(True)
+    qtbot.waitUntil(lambda: not view.jobs and view.people.count() == 2)
+    view.people.setCurrentRow(0)
+    qtbot.waitUntil(lambda: not view.jobs and view.person_visibility.text() == "Restore person")
+
+    # Assert
+    assert view.people.currentItem().text() == "Hidden identity (3) · Hidden"
+    assert view.faces.count() == 3
+    assert not view.browse_button.isEnabled()
+
+    # Act
+    view.person_visibility.click()
+    qtbot.waitUntil(lambda: not view.jobs and view.person_visibility.text() == "Hide person")
+    view.show_ignored_groups.setChecked(False)
+    qtbot.waitUntil(lambda: not view.jobs and view.people.count() == 2)
+    restored_faces = service.faces(person_id=first.id)
+    restored_photos = store.page(filters=SearchFilters(person="Hidden identity"))
+
+    # Assert
+    assert restored_faces == original_faces
+    assert {photo.id for photo in restored_photos} == {face.photo_id for face in original_faces}
+
+    # Cleanup
     view.close()

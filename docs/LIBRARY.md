@@ -49,8 +49,9 @@ Open **Places**, expand a country, and select a city, town or village to see its
 Search by country, region or locality to expand matching branches, or choose **All geotagged photos**
 to see the full GPS-tagged gallery. Use the right and left arrow keys to expand and collapse branches.
 
-Photos are grouped by the nearest populated place within 30 km using bundled GeoNames data.
-This is an approximate GPS-to-place match. Photos with valid GPS farther from a known place appear
+Places first finds the nearest populated place within 30 km using bundled GeoNames data.
+Smaller localities near a much larger city or town in the same country are grouped under that city
+or town using population and distance estimates. These groups approximate urban areas. Photos with valid GPS farther from a known place appear
 under **Outlying locations**. Photos without GPS are available in the main gallery. Rescan older
 catalogs to populate normalized coordinates. Place lookups run locally.
 

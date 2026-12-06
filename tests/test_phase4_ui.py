@@ -10,13 +10,14 @@ from typing import NoReturn
 import pytest
 from PIL import Image
 from PySide6.QtCore import QItemSelectionModel, Qt, QThreadPool
-from PySide6.QtWidgets import QDialog, QInputDialog, QLabel, QMessageBox
+from PySide6.QtWidgets import QDialog, QInputDialog, QLabel, QMessageBox, QWidget
 from pytestqt.qtbot import QtBot
 from test_core import dataset
 
 from focal.core.job_journal import JobJournal
 from focal.core.monitor import LibraryMonitor
 from focal.core.scanner import scan
+from focal.core.search import SearchFilters
 from focal.core.settings import AppConfig, load_app_config, save_app_config
 from focal.database.store import Photo, Store
 from focal.services.library import LibraryService
@@ -240,6 +241,63 @@ def test_settings_save_controls_without_blocking_gui(qtbot: QtBot, tmp_path: Pat
     assert not cfg.monitoring and cfg.workers == 2 and cfg.scan_workers == 2
     assert cfg.similar_distance == 7 and cfg.cache_mb == 24
     assert cfg.cache_path == str(tmp_path / "new-cache")
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_settings_clear_all_photos(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed: bool
+) -> None:
+    """Clear the catalog through Settings only after confirmation and preserve original bytes."""
+
+    # Arrange
+    root, cache = tmp_path / "photos", tmp_path / "cache"
+    dataset(root, 2)
+    originals = {path: path.read_bytes() for path in root.iterdir()}
+    store = Store(tmp_path / "db")
+    scan(store, root, cache, threading.Event())
+    photos = store.page()
+    library = LibraryService(store)
+    library.trash([photos[0].id])
+    library.favorite([photos[1].id])
+    maintenance: list[bool] = []
+    warnings: list[tuple[str, QMessageBox.StandardButton]] = []
+
+    def warning(
+        parent: QWidget,
+        title: str,
+        message: str,
+        buttons: QMessageBox.StandardButton,
+        default: QMessageBox.StandardButton,
+    ) -> QMessageBox.StandardButton:
+        """Record the confirmation text and simulate the selected button."""
+        warnings.append((message, default))
+        return QMessageBox.StandardButton.Yes if confirmed else default
+
+    monkeypatch.setattr(QMessageBox, "warning", warning)
+    dialog = SettingsDialog(store, cache, lambda: False, maintenance.append)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.tabs.setCurrentIndex(1)
+    qtbot.waitUntil(lambda: not dialog.jobs)
+
+    # Act
+    qtbot.mouseClick(dialog.clear_photos_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: not dialog.jobs)
+
+    # Assert
+    assert len(warnings) == 1
+    assert "active library will be empty" in warnings[0][0]
+    assert warnings[0][1] == QMessageBox.StandardButton.Cancel
+    assert store.count() == (0 if confirmed else 1)
+    assert store.count(filters=SearchFilters(in_trash=True)) == (2 if confirmed else 1)
+    assert maintenance == ([True, False] if confirmed else [])
+    assert {path: path.read_bytes() for path in root.iterdir()} == originals
+
+    # Act
+    library.trash([photos[1].id], False)
+
+    # Assert
+    assert store.count(favorites=True) == 1
 
 
 def test_monitor_debounces_real_folder_events_and_reconciles(qtbot: QtBot, tmp_path: Path) -> None:

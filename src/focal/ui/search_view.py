@@ -66,6 +66,15 @@ class SearchView(QWidget):
         self.viewer_pool = viewer_pool
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
+        self.live_pool = QThreadPool(self)
+        self.live_pool.setMaxThreadCount(1)
+        self.live_timer = QTimer(self)
+        self.live_timer.setSingleShot(True)
+        self.live_timer.setInterval(3000)
+        self.live_timer.timeout.connect(self.refresh_live_search)
+        self.live_query: tuple[str, SearchFilters, int, SemanticConfig] | None = None
+        self.live_dirty = False
+        self.search_job: Job | None = None
         self.jobs: set[Job] = set()
         self.running: Job | None = None
         self.index_job: Job | None = None
@@ -188,7 +197,9 @@ class SearchView(QWidget):
         self.track(job)
         self.model.refresh()
 
-    def track(self, job: Job, running: bool = False, indexing: bool = False) -> None:
+    def track(
+        self, job: Job, running: bool = False, indexing: bool = False, live: bool = False
+    ) -> None:
         """Retain worker references and connect completion, failure, and UI-state handlers."""
         self.jobs.add(job)
         if running:
@@ -204,13 +215,28 @@ class SearchView(QWidget):
                 self.running = None
             if self.index_job is job:
                 self.index_job = None
+                self.tagsChanged.emit()
+                if self.live_query is not None and self.search_job is None:
+                    QTimer.singleShot(0, self.refresh_live_search)
+            if self.search_job is job:
+                self.search_job = None
+                if self.live_query is not None:
+                    if self.index_job is None:
+                        QTimer.singleShot(0, self.refresh_live_search)
+                    elif self.live_dirty:
+                        self.live_timer.start()
             self.update_controls()
-            if self.pending_index and self.running is None and not self.closing:
+            if (
+                self.pending_index
+                and self.running is None
+                and self.search_job is None
+                and not self.closing
+            ):
                 self.pending_index = False
                 QTimer.singleShot(0, self.request_index)
 
         job.signals.finished.connect(finished)
-        self.pool.start(job)
+        (self.live_pool if live else self.pool).start(job)
         self.update_controls()
 
     def update_controls(self) -> None:
@@ -220,8 +246,13 @@ class SearchView(QWidget):
         self.settings_button.setEnabled(self.loaded_config and not busy and not self.closing)
         self.index_button.setEnabled(ready and not busy and not self.index_paused)
         self.rebuild_button.setEnabled(ready and not busy and not self.index_paused)
-        self.search_button.setEnabled(self.loaded_config and not busy and not self.closing)
-        self.cancel_button.setEnabled(self.running is not None)
+        self.search_button.setEnabled(
+            self.loaded_config
+            and not self.closing
+            and self.search_job is None
+            and (not busy or self.index_job is not None)
+        )
+        self.cancel_button.setEnabled(self.running is not None or self.search_job is not None)
 
     def error(self, message: str) -> None:
         """Report an operation failure without modifying original photos."""
@@ -242,7 +273,7 @@ class SearchView(QWidget):
         if paused:
             self.pending_index = False
             if self.index_job is not None:
-                self.cancel(resume=True)
+                self.cancel_job(self.index_job, resume=True)
         self.update_controls()
 
     def settings(self) -> None:
@@ -281,12 +312,13 @@ class SearchView(QWidget):
             )
         else:
             key = (config.architecture, config.checkpoint, config.device)
-        if self.provider is None or self.provider_key != key:
-            self.provider = self.provider_factory(config)
-            self.provider_key = key
-        return self.provider
+        with self.service.inference_lock:
+            if self.provider is None or self.provider_key != key:
+                self.provider = self.provider_factory(config)
+                self.provider_key = key
+            return self.provider
 
-    def rank_explore(self, cancel: threading.Event) -> ExploreResult | None:
+    def rank_explore(self, cancel: threading.Event, live: bool = False) -> ExploreResult | None:
         """Rank on the configured device or temporarily use CPU when PyTorch lacks CUDA."""
         config = load_semantic_config(self.service.store)
         if not config.enabled:
@@ -301,7 +333,7 @@ class SearchView(QWidget):
                 raise
             reason = str(error)
             provider = self.get_provider(replace(config, device="CPU"))
-        return ExploreResult(self.service.explore(provider, cancel), reason)
+        return ExploreResult(self.service.explore(provider, cancel, live=live), reason)
 
     def request_index(self) -> None:
         """Queue enabled local indexing after current work finishes."""
@@ -313,7 +345,7 @@ class SearchView(QWidget):
             or self.missing
         ):
             return
-        if self.running is not None:
+        if self.running is not None or self.search_job is not None:
             self.pending_index = True
             return
         config = self.config
@@ -342,9 +374,9 @@ class SearchView(QWidget):
 
         job = Job(execute)
         report_photos = job.signals.indexing.emit
-        job.signals.progress.connect(self.status.setText)
+        job.signals.progress.connect(self.show_index_status)
         job.signals.result.connect(
-            lambda result: self.status.setText(
+            lambda result: self.show_index_status(
                 "Object indexing paused; completed photos are saved."
                 if job.cancel.is_set() and job.cancel.resume_on_restart
                 else "Indexing cancelled; completed photos are saved."
@@ -352,7 +384,6 @@ class SearchView(QWidget):
                 else f"Index complete: {result[0]} photos processed, {result[1]} errors. Browse matches in Autotags."
             )
         )
-        job.signals.finished.connect(self.tagsChanged.emit)
         self.status.setText("Loading the local model / indexing images…")
         self.indexingStarted.emit(job)
         self.track(job, running=True, indexing=True)
@@ -382,13 +413,22 @@ class SearchView(QWidget):
         job = Job(execute)
         report_photos = job.signals.indexing.emit
         job.signals.result.connect(
-            lambda result: self.status.setText(
+            lambda result: self.show_index_status(
                 "Vector index rebuilt from stored embeddings." if result else "Rebuild cancelled."
             )
         )
         self.status.setText("Rebuilding persistent vector index…")
         self.indexingStarted.emit(job)
         self.track(job, running=True, indexing=True)
+
+    def show_index_status(self, message: str) -> None:
+        """Keep query feedback visible while an active search receives live results."""
+        if self.live_query is not None:
+            self.live_dirty = True
+            if self.search_job is None and not self.live_timer.isActive():
+                self.live_timer.start()
+        elif self.search_job is None:
+            self.status.setText(message)
 
     def read_filters(self) -> SearchFilters:
         """Read and validate structured metadata constraints independently of relevance."""
@@ -417,7 +457,7 @@ class SearchView(QWidget):
 
     def execute_search(self) -> None:
         """Run a cancellable local query and publish ranked, filtered catalog IDs."""
-        if self.running or not self.loaded_config or self.closing:
+        if self.search_job is not None or not self.loaded_config or self.closing:
             return
         try:
             filters = self.read_filters()
@@ -431,6 +471,30 @@ class SearchView(QWidget):
             )
             return
 
+        self.live_timer.stop()
+        self.live_dirty = False
+        self.live_query = (query, filters, limit, config) if query and self.index_job else None
+        self.status.setText("Searching locally…")
+        self.start_search(query, filters, limit, config, live=self.index_job is not None)
+
+    def refresh_live_search(self) -> None:
+        """Refresh the active query and include the last committed batch at completion."""
+        if self.live_query is None or self.search_job is not None or self.closing:
+            return
+        self.live_timer.stop()
+        self.live_dirty = False
+        request = self.live_query
+        live = self.index_job is not None
+        if not live:
+            self.live_query = None
+        self.start_search(*request, live=True)
+
+    def start_search(
+        self, query: str, filters: SearchFilters, limit: int, config: SemanticConfig, *, live: bool
+    ) -> None:
+        """Run search outside the index queue when reading directly from saved embeddings."""
+        updating = self.index_job is not None
+
         def execute(
             cancel: threading.Event, progress: Callable[[str], None]
         ) -> list[SearchHit] | None:
@@ -441,7 +505,9 @@ class SearchView(QWidget):
                         SearchHit(photo.id, 0.0)
                         for photo in self.service.store.page(limit=limit, filters=filters)
                     ]
-                return self.service.search(self.get_provider(config), query, filters, cancel, limit)
+                return self.service.search(
+                    self.get_provider(config), query, filters, cancel, limit, live=live
+                )
             except CancelledError:
                 return None
 
@@ -450,24 +516,32 @@ class SearchView(QWidget):
         def ready(hits: list[SearchHit] | None) -> None:
             """Apply a completed worker result only to the current view generation."""
             if hits is None or job.cancel.is_set() or self.closing:
-                self.status.setText("Search cancelled.")
                 return
-            self.model.filters = filters
-            self.model.ranked_ids = tuple(hit.photo_id for hit in hits)
-            self.model.scores = {hit.photo_id: hit.score for hit in hits} if query else {}
-            self.model.refresh()
+            ids = tuple(hit.photo_id for hit in hits)
+            scores = {hit.photo_id: hit.score for hit in hits} if query else {}
+            if (
+                filters != self.model.filters
+                or ids != self.model.ranked_ids
+                or scores != self.model.scores
+            ):
+                self.model.filters = filters
+                self.model.ranked_ids = ids
+                self.model.scores = scores
+                self.model.refresh()
             self.status.setText(
                 f"{len(hits)} results (up to {limit}). "
                 + (
-                    "Ranked by cosine similarity; relevance estimates, not proof of contents."
+                    "From photos indexed so far. Results update as indexing continues."
+                    if query and updating
+                    else "Ranked by cosine similarity; relevance estimates, not proof of contents."
                     if query
                     else "Metadata filters only; no model inference used."
                 )
             )
 
         job.signals.result.connect(ready)
-        self.status.setText("Searching locally…")
-        self.track(job, running=True)
+        self.search_job = job
+        self.track(job, live=live)
 
     def open_photo(self, index: QtCore.QModelIndex) -> None:
         """Open the selected row with navigation across the full filtered catalog."""
@@ -490,13 +564,26 @@ class SearchView(QWidget):
     def cancel(self, resume: bool = False) -> None:
         """Request cancellation after the current non-interruptible operation."""
         self.pending_index = False
-        if self.running:
-            if not self.running.cancel.is_set():
-                self.running.cancel.resume_on_restart = resume
-            self.running.cancel.set()
+        if self.search_job is not None or self.live_query is not None:
+            self.live_query = None
+            self.live_timer.stop()
+            if self.search_job is not None:
+                self.cancel_job(self.search_job, resume)
+            if not self.closing:
+                self.status.setText("Search cancelled.")
+        elif self.running is not None:
+            self.cancel_job(self.running, resume)
             self.status.setText("Cancelling after the current inference…")
+
+    def cancel_job(self, job: Job, resume: bool) -> None:
+        """Signal cancellation without overriding an earlier explicit cancellation."""
+        if not job.cancel.is_set():
+            job.cancel.resume_on_restart = resume
+            job.cancel.set()
 
     def shutdown(self) -> None:
         """Stop new work and preserve unfinished local indexing for restart."""
         self.closing = True
         self.cancel(resume=True)
+        if self.index_job is not None:
+            self.cancel_job(self.index_job, resume=True)

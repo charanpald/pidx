@@ -3,7 +3,10 @@ Creative Commons Attribution 4.0 International, https://creativecommons.org/lice
 
 places.tsv.gz is derived from the GeoNames cities500 and admin1CodesASCII exports retrieved
 2026-11-29. It retains populated place IDs, names, first-level administrative names, country
-codes and coordinates. It omits sections of populated places, abandoned/historical places,
+codes and coordinates. Population estimates were joined by GeoNames ID from the
+2026-12-06 cities500 export (SHA-256
+3f38e407767b78093cda6ac6405efcf3ebdc7d9175e83308e1a7793198587b8a).
+Entries absent from that export use zero. It omits sections of populated places, abandoned/historical places,
 destroyed places and aggregate populated-place records. Data is provided as is.
 
 Source URLs and SHA-256 digests

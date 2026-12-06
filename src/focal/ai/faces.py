@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 
 from PIL import Image, ImageOps
 from sqlalchemy import Connection, bindparam, delete, func, select, update
@@ -54,6 +55,7 @@ class PersonCard:
     id: int
     name: str
     count: int
+    hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,25 +91,29 @@ class FaceService:
     ) -> list[PersonCard]:
         """Page identities by non-ignored faces or distinct matching photos, highest first."""
         counted = Face.id if by_face_count else Face.photo_id.distinct()
-        match_count = func.count(counted).filter(Face.ignored.is_(False))
+        match_count = func.count(counted).filter(Face.ignored.is_(False), *visible_faces())
         statement = (
-            select(Person.id, Person.name, match_count)
-            .join(Face, Face.person_id == Person.id)
-            .join(Photo, Photo.id == Face.photo_id)
-            .where(*visible_faces(), Person.merged_into.is_(None))
+            select(Person.id, Person.name, match_count, Person.hidden)
+            .outerjoin(Face, Face.person_id == Person.id)
+            .outerjoin(Photo, Photo.id == Face.photo_id)
+            .where(Person.merged_into.is_(None))
             .group_by(Person.id)
             .order_by(match_count.desc(), Person.id)
             .offset(offset)
             .limit(limit)
         )
-        if not include_ignored:
+        if include_ignored:
+            statement = statement.having(
+                (func.count(Face.id).filter(*visible_faces()) > 0) | Person.hidden.is_(True)
+            )
+        else:
             statement = statement.where(
-                Face.person_id.in_(supported_people(self.store.minimum_faces()))
+                *visible_faces(), Face.person_id.in_(supported_people(self.store.minimum_faces()))
             )
         with self.store.session() as session:
             return [
-                PersonCard(pid, name or f"Person {pid}", count)
-                for pid, name, count in session.execute(statement)
+                PersonCard(pid, name or f"Person {pid}", count, hidden)
+                for pid, name, count, hidden in session.execute(statement)
             ]
 
     def faces(
@@ -165,6 +171,14 @@ class FaceService:
             person.name = name
             # Naming a group confirms its existing membership, not later suggestions.
             session.execute(update(Face).where(Face.person_id == person_id).values(locked=True))
+
+    def set_person_hidden(self, person_id: int, hidden: bool) -> None:
+        """Set reversible person-level visibility without changing face corrections."""
+        with self.store.session.begin() as session:
+            person = session.get(Person, person_id)
+            if person is None or person.merged_into is not None:
+                raise ValueError("Person no longer exists")
+            person.hidden = hidden
 
     def assign(
         self, face_ids: list[int], person_id: int | None = None, reject_current: bool = False
@@ -250,83 +264,82 @@ class FaceService:
         """
         self.assets.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.assets.chmod(0o700)
-        done = errors = last_id = 0
-        with self.store.session() as session:
-            upper_bound, total = session.execute(
-                select(func.max(Photo.id), func.count()).where(
-                    Photo.missing.is_(False), Photo.trashed.is_(False)
-                )
-            ).one()
-        upper_id = upper_bound or 0
+        done = errors = 0
+        total, photos = self.store.photos_for_ai()
         checked = 0
+        last_report = monotonic()
         if photo_progress is not None:
             photo_progress("Checking photos", 0, total)
-        while not cancel.is_set():
-            with self.store.session() as session:
-                batch = list(
-                    session.scalars(
-                        select(Photo)
-                        .where(
-                            Photo.id > last_id,
-                            Photo.id <= upper_id,
-                            Photo.missing.is_(False),
-                            Photo.trashed.is_(False),
-                        )
-                        .order_by(Photo.id)
-                        .limit(50)
-                    )
-                )
-            if not batch:
-                break
-            for photo in batch:
-                if cancel.is_set():
-                    return done, errors
-                last_id = photo.id
-                try:
-                    with self.store.session() as session:
-                        run = session.get(FaceRun, (photo.id, provider.model_id))
-                        cached = bool(run and run.source_checksum == photo.checksum)
-                        if cached:
-                            records = list(
-                                session.scalars(
-                                    select(Face).where(
-                                        Face.photo_id == photo.id,
-                                        Face.model_id == provider.model_id,
-                                        Face.source_checksum == photo.checksum,
+        for photo in photos:
+            if cancel.is_set():
+                return done, errors
+            try:
+                with self.store.session() as session:
+                    run = session.get(FaceRun, (photo.id, provider.model_id))
+                    cached = bool(run and run.source_checksum == photo.checksum)
+                    if cached:
+                        faces = list(
+                            session.scalars(
+                                select(Face).where(
+                                    Face.photo_id == photo.id,
+                                    (
+                                        (Face.model_id == provider.model_id)
+                                        & (Face.source_checksum == photo.checksum)
                                     )
+                                    | Face.active.is_(True),
                                 )
                             )
-                            cached = all(
-                                Path(f.embedding_path).is_file() and Path(f.thumbnail).is_file()
-                                for f in records
+                        )
+                        records = [
+                            face
+                            for face in faces
+                            if face.model_id == provider.model_id
+                            and face.source_checksum == photo.checksum
+                        ]
+                        needs_activation = any(not face.active for face in records) or any(
+                            face.active
+                            and (
+                                face.model_id != provider.model_id
+                                or face.source_checksum != photo.checksum
                             )
-                    if cached:
-                        try:
-                            cached = all(
-                                len(read_embedding(face.embedding_path)) == face.dimensions
-                                for face in records
-                            )
-                        except (OSError, ValueError, TypeError):
-                            cached = False
-                    if cached:
+                            for face in faces
+                        )
+                        cached = all(
+                            Path(f.embedding_path).is_file() and Path(f.thumbnail).is_file()
+                            for f in records
+                        )
+                if cached:
+                    try:
+                        cached = all(
+                            len(read_embedding(face.embedding_path)) == face.dimensions
+                            for face in records
+                        )
+                    except (OSError, ValueError, TypeError):
+                        cached = False
+                if cached:
+                    if needs_activation:
                         self._activate(photo, provider.model_id)
-                        continue
-                    self._detect(photo, provider, cancel)
-                    if cancel.is_set():
-                        return done, errors
-                    done += 1
-                    progress(f"Faces: indexed {done} photos · {errors} errors · {photo.filename}")
-                except Exception:
-                    errors += 1
-                    log.exception("Face indexing failed for %s", photo.path)
-                    progress(f"Face indexing error: {photo.filename} (see application log)")
-                finally:
-                    if not cancel.is_set():
-                        checked += 1
-                        if photo_progress is not None and (
-                            checked <= 20 or checked % 16 == 0 or checked == total
-                        ):
-                            photo_progress("Checking photos", checked, total)
+                    continue
+                self._detect(photo, provider, cancel)
+                if cancel.is_set():
+                    return done, errors
+                done += 1
+                progress(f"Faces: indexed {done} photos · {errors} errors · {photo.filename}")
+            except Exception:
+                errors += 1
+                log.exception("Face indexing failed for %s", photo.path)
+                progress(f"Face indexing error: {photo.filename} (see application log)")
+            finally:
+                if not cancel.is_set():
+                    checked += 1
+                    if photo_progress is not None and (
+                        checked <= 20
+                        or checked % 16 == 0
+                        or checked == total
+                        or monotonic() - last_report >= 1
+                    ):
+                        photo_progress("Checking photos", checked, total)
+                        last_report = monotonic()
         return done, errors
 
     def _activate(self, photo: Photo, model_id: str) -> None:
@@ -492,7 +505,13 @@ class FaceService:
             with self.store.session.begin() as session:
                 session.execute(
                     update(Face)
-                    .where(Face.locked.is_(False), Face.ignored.is_(False), Face.active.is_(True))
+                    .where(
+                        Face.locked.is_(False),
+                        Face.ignored.is_(False),
+                        Face.active.is_(True),
+                        (Face.person_id.is_(None))
+                        | Face.person_id.in_(select(Person.id).where(Person.hidden.is_(False))),
+                    )
                     .values(person_id=None)
                 )
         # Keep one SQLite connection so data_version distinguishes other catalog

@@ -86,8 +86,13 @@ converted to SQL constraints. Leave the concept empty to use metadata filters wi
 Results are ranked by normalized image/text cosine similarity, up to the selected limit (1–1000,
 default 200). Hover a result for its relevance estimate. Scores are not probabilities and do not prove
 that a concept appears in an image. Structured filters remain authoritative even when a highly ranked
-image is excluded. The viewer preserves result order across paginated navigation. Run Search again to
-refresh the ranking after indexing or changing concepts/filters.
+image is excluded. The viewer preserves result order across paginated navigation. During indexing,
+Search ranks the photos whose embeddings are already saved and refreshes the results as more become
+available. Run Search again after changing the concept or filters.
+
+For faster image encoding, use **ViT-B/32 · Fast** or select **CUDA** with a compatible NVIDIA GPU
+and a CUDA-enabled PyTorch installation. Changing checkpoints requires new image embeddings for that
+model unless pidx already has them cached.
 
 ## Explore
 
@@ -98,7 +103,8 @@ ranking. **Cancel** keeps the previous gallery.
 Explore scores saved image embeddings against paired OpenCLIP prompts about composition, lighting,
 and visual appeal. It takes the top 600 candidates at most and prioritizes distinct photos within
 that set before highly similar shots. It uses the selected model and its existing local index.
-It requires no extra checkpoint or image inference. If PyTorch cannot access CUDA, Explore temporarily
+During semantic indexing, Explore can rank photos whose embeddings are already saved and refreshes
+when the pass finishes. It requires no extra checkpoint or image inference. If PyTorch cannot access CUDA, Explore temporarily
 uses CPU and keeps the saved device setting. A CUDA-capable system also needs a CUDA-enabled PyTorch
 build in the Python environment that launches pidx. The ranking is a discovery aid based on the
 model's estimates and does not change catalog ratings, favorites, or tags.
@@ -106,8 +112,8 @@ model's estimates and does not change catalog ratings, favorites, or tags.
 ## Tag suggestions
 
 Open **Autotags** in the sidebar to browse groups such as Dog and Cat. A group appears when it
-matches at least six visible photos. The groups use local OpenCLIP suggestions and accepted AI
-tags. Rejected tags, manual tags, stale suggestions, missing photos and photos in Trash are excluded.
+matches a visible photo, with larger groups listed first. Groups include local OpenCLIP suggestions
+and accepted AI tags. Rejected tags, manual tags, stale suggestions, missing photos and photos in Trash are excluded.
 Opening a photo lets you navigate within that group. Suggestions remain estimates, and browsing
 them does not accept tags or change the accepted-tag search filter.
 

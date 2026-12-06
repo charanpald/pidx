@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine
 
 from focal.database.store import Base
 
-REVISION = "0006_browse"
+REVISION = "0007_hidden_people"
 
 
 def upgrade_database(engine: Engine) -> None:
@@ -26,6 +26,7 @@ def upgrade_database(engine: Engine) -> None:
             "0003_faces",
             "0004_semantic",
             "0005_library",
+            "0006_browse",
         ):
             raise RuntimeError(f"Unsupported database revision: {revision}")
         operations = Operations(context)
@@ -78,4 +79,8 @@ def upgrade_database(engine: Engine) -> None:
         operations.execute(
             "CREATE INDEX IF NOT EXISTS ix_photos_release_rating ON photos (trashed,missing,rating DESC,id)"
         )
+        if "hidden" not in {column["name"] for column in inspect(connection).get_columns("people")}:
+            operations.add_column(
+                "people", Column("hidden", Boolean, nullable=False, server_default="0")
+            )
         operations.execute(f"UPDATE alembic_version SET version_num='{REVISION}'")

@@ -11,7 +11,7 @@ from PIL import Image
 from sqlalchemy import select
 
 from focal.core.scanner import ScanProgress, scan
-from focal.database.store import Photo, Store
+from focal.database.store import Person, Photo, Store
 
 
 def dataset(root: Path, count: int = 4) -> None:
@@ -341,3 +341,52 @@ def test_older_catalog_migrates_without_data_loss(tmp_path: Path) -> None:
         assert connection.exec_driver_sql(
             "SELECT name FROM sqlite_master WHERE name='ix_photos_browse_capture'"
         ).scalar()
+
+
+def test_ai_photo_order_uses_capture_across_pages(tmp_path: Path) -> None:
+    """Return visible photos from newest capture to oldest through page boundaries and ties."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 105)
+    store = Store(tmp_path / "catalog.sqlite")
+    scan(store, root, tmp_path / "cache", threading.Event())
+    with store.session.begin() as session:
+        photos = list(session.scalars(select(Photo).order_by(Photo.id)))
+        photos[0].capture = "2023:01:01 00:00:00"
+        photos[-1].capture = "2025:01:01 00:00:00"
+        photos[1].missing = True
+        photos[2].trashed = True
+    expected = [photos[-1].id, *(photo.id for photo in photos[3:-1]), photos[0].id]
+
+    # Act
+    total, index_order = store.photos_for_ai()
+    ordered_ids = [photo.id for photo in index_order]
+
+    # Assert
+    assert total == 103
+    assert ordered_ids == expected
+
+
+def test_hidden_people_migration_keeps_existing_identities_visible(tmp_path: Path) -> None:
+    """Upgrade a pre-hide catalog without changing a named person's identity."""
+    # Arrange
+    path = tmp_path / "catalog.sqlite"
+    store = Store(path)
+    with store.session.begin() as session:
+        person = Person(name="Alice")
+        session.add(person)
+        session.flush()
+        person_id = person.id
+    with store.engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE people DROP COLUMN hidden")
+        connection.exec_driver_sql("UPDATE alembic_version SET version_num='0006_browse'")
+
+    # Act
+    upgraded = Store(path)
+    with upgraded.session() as session:
+        current = session.get_one(Person, person_id)
+
+    # Assert
+    assert current.id == person_id
+    assert current.name == "Alice"
+    assert not current.hidden

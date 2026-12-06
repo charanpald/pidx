@@ -57,6 +57,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.store, self.cache, self.busy, self.maintenance = store, cache, busy, maintenance
         self.config = AppConfig()
+        self.photos_cleared = False
         self.restart = False
         self.closing = False
         self.complete_on_finish = False
@@ -142,6 +143,9 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         note.setProperty("settingsHint", True)
         library_layout.addWidget(note)
+        self.clear_photos_button = QPushButton("Clear all photos…")
+        self.clear_photos_button.clicked.connect(self.clear_photos)
+        library_layout.addWidget(self.clear_photos_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.tabs.addTab(libraries, "Library folders")
         self.added_folders: list[str] = []
         cache_page = QWidget()
@@ -254,13 +258,13 @@ class SettingsDialog(QDialog):
         label_controls(self)
         self.reload()
 
-    def track(self, job: Job) -> None:
+    def track(self, job: Job, *, cancellable: bool = True) -> None:
         """Retain worker references and connect completion, failure, and UI-state handlers."""
         self.jobs.add(job)
         self.running = job
         self.tabs.setEnabled(False)
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
-        self.cancel_operation.setVisible(True)
+        self.cancel_operation.setVisible(cancellable)
         job.signals.progress.connect(self.status.setText)
 
         def failed(message: str) -> None:
@@ -355,6 +359,41 @@ class SettingsDialog(QDialog):
             job = Job(lambda cancel, progress: LibraryService(self.store).remove_folder(path))
             job.signals.result.connect(lambda _: self.folders.takeItem(self.folders.row(item)))
             self.track(job)
+
+    def clear_photos(self) -> None:
+        """Confirm and run the atomic move of all catalog photos to recoverable Trash."""
+        if self.jobs:
+            return
+        if (
+            QMessageBox.warning(
+                self,
+                "Clear all photos?",
+                "This will move every catalog photo to Trash, including missing photos. "
+                "The active library will be empty, including Favorites, album contents, People "
+                "and search results.\n\nOriginal files stay on disk. Restoring photos from "
+                "Trash brings back their catalog edits and organization. This takes effect immediately.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        self.maintenance(True)
+        self.status.setText("Moving all catalog photos to Trash…")
+        job = Job(lambda cancel, progress: LibraryService(self.store).trash_all())
+
+        def ready(count: int) -> None:
+            """Report the committed move and release monitoring."""
+            self.photos_cleared |= count > 0
+            self.maintenance(False)
+            self.status.setText(
+                f"Moved {count:,} {'photo' if count == 1 else 'photos'} to catalog Trash."
+                if count
+                else "There are no photos to move to Trash."
+            )
+
+        job.signals.result.connect(ready)
+        self.track(job, cancellable=False)
 
     def clear_cache(self) -> None:
         """Evict managed disk thumbnails while retaining originals and private AI assets."""

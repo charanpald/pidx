@@ -364,7 +364,7 @@ def test_gps_coordinates_and_place_filter(
         photos = list(session.scalars(select(Photo).order_by(Photo.id)))
         for photo, (lat, lon) in zip(
             photos,
-            [(51.50853, -0.12574), (51.51, -0.11), (-30.0, 179.0), (-30.0, -179.0)],
+            [(51.54057, -0.14334), (51.51279, -0.09184), (-30.0, 179.0), (-30.0, -179.0)],
             strict=True,
         ):
             photo.latitude, photo.longitude = lat, lon

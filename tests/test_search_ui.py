@@ -9,6 +9,7 @@ import pytest
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QInputDialog
 from pytestqt.qtbot import QtBot
+from sqlalchemy.orm import Session
 from test_core import dataset
 from test_semantic import ExploreCLIP, FakeCLIP
 
@@ -342,3 +343,105 @@ def test_explore_displays_ranked_photos_on_the_shared_worker(
     search.shutdown()
     search.pool.waitForDone()
     pool.waitForDone()
+
+
+def test_search_and_explore_while_embeddings_are_committed(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run Search and Explore from saved vectors before image indexing completes."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root)
+    store = Store(tmp_path / "catalog.sqlite")
+    scan(store, root, tmp_path / "cache", threading.Event())
+    checkpoint = tmp_path / "synthetic.safetensors"
+    checkpoint.touch()
+    save_semantic_config(
+        store,
+        SemanticConfig(
+            enabled=True,
+            checkpoint=str(checkpoint),
+            license_accepted=True,
+            license_note="Synthetic fixture",
+            auto_tags=False,
+        ),
+    )
+    reached = [threading.Event() for _ in range(2)]
+    release = [threading.Event() for _ in range(2)]
+    suggest = TagService.suggest
+
+    def pause_suggestions(
+        session: Session,
+        photo_id: int,
+        checksum: str,
+        model_id: str,
+        suggestions: list[tuple[str, float]],
+    ) -> None:
+        """Pause before the second and third vectors become visible to other sessions."""
+        if photo_id in (2, 3):
+            reached[photo_id - 2].set()
+            if not release[photo_id - 2].wait(10):
+                raise TimeoutError("Test did not release the embedding commit")
+        suggest(session, photo_id, checksum, model_id, suggestions)
+
+    monkeypatch.setattr(TagService, "suggest", staticmethod(pause_suggestions))
+    pool = QThreadPool()
+    view = SearchView(
+        SemanticService(store, use_faiss=False),
+        pool,
+        pool,
+        provider_factory=lambda _: ExploreCLIP(),
+    )
+    explore = ExploreView(
+        store,
+        pool,
+        pool,
+        view.pool,
+        view.rank_explore,
+        live_worker=lambda: view.live_pool if view.index_job else None,
+    )
+    view.tagsChanged.connect(explore.reload)
+    qtbot.addWidget(view)
+    qtbot.addWidget(explore)
+    view.live_timer.setInterval(20)
+    qtbot.waitUntil(lambda: view.loaded_config and not view.jobs)
+    view.query.setText("beach")
+    try:
+        # Act
+        view.request_index()
+        qtbot.waitUntil(reached[0].is_set)
+        view.execute_search()
+        explore.reload()
+        qtbot.waitUntil(lambda: view.model.total == 1 and explore.model.total == 1)
+
+        # Assert
+        assert view.index_job is not None
+        assert "photos indexed so far" in view.status.text()
+        assert "photos indexed so far" in explore.status.text()
+
+        # Act
+        release[0].set()
+        qtbot.waitUntil(reached[1].is_set)
+        qtbot.waitUntil(lambda: view.model.total == 2)
+
+        # Assert
+        assert view.index_job is not None
+        assert "photos indexed so far" in view.status.text()
+
+        # Act
+        release[1].set()
+        qtbot.waitUntil(lambda: view.model.total == explore.model.total == 4 and not view.jobs)
+
+        # Assert
+        assert view.live_query is None
+        assert "relevance estimates" in view.status.text()
+        assert "photos indexed so far" not in explore.status.text()
+    finally:
+        # Cleanup
+        for event in release:
+            event.set()
+        view.shutdown()
+        explore.shutdown()
+        qtbot.waitUntil(lambda: not view.jobs and not explore.jobs)
+        view.live_pool.waitForDone()
+        pool.waitForDone()

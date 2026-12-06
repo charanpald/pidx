@@ -1,6 +1,6 @@
 """Browse local AI tag groups without changing catalog decisions."""
 
-from PySide6.QtCore import QModelIndex, QSignalBlocker, Qt, QThreadPool
+from PySide6.QtCore import QModelIndex, QSignalBlocker, Qt, QThreadPool, QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -32,6 +32,10 @@ class AutotagsView(QWidget):
         self.service, self.pool, self.viewer_pool = service, pool, viewer_pool
         self.jobs: set[Job] = set()
         self.generation = 0
+        self.visible_groups: list[AutotagGroup] = []
+        self.live_refresh = QTimer(self)
+        self.live_refresh.setInterval(1500)
+        self.live_refresh.timeout.connect(self.refresh_indexed_tags)
         self.closing = False
         layout = QVBoxLayout(self)
         self.status = QLabel("Photos grouped by local AI labels")
@@ -52,7 +56,17 @@ class AutotagsView(QWidget):
         self.grid.hide()
         content.addWidget(self.grid, 1)
 
-    def reload(self) -> None:
+    def track_indexing(self, job: Job) -> None:
+        """Poll committed AI tag suggestions until this indexing job finishes."""
+        self.live_refresh.start()
+        job.signals.finished.connect(self.live_refresh.stop)
+
+    def refresh_indexed_tags(self) -> None:
+        """Refresh visible groups without queuing overlapping catalog reads."""
+        if self.isVisible() and not self.jobs and not self.closing:
+            self.reload(live=True)
+
+    def reload(self, *, live: bool = False) -> None:
         """Load current group counts in a worker and ignore superseded results."""
         for old_job in self.jobs:
             old_job.cancel.set()
@@ -61,9 +75,21 @@ class AutotagsView(QWidget):
         job = Job(lambda cancel, progress: self.service.autotag_groups())
 
         def ready(groups: list[AutotagGroup]) -> None:
-            """Keep the selected tag when it still has enough photos to appear."""
+            """Keep the selected tag while it still has any visible photos."""
             if generation != self.generation:
                 return
+            if groups:
+                self.status.setText("Photos grouped by local AI labels")
+            elif self.live_refresh.isActive():
+                self.status.setText("Indexing photos. Labels appear as suggestions are saved.")
+            else:
+                self.status.setText(
+                    "No automatic tags yet. In Search & tag settings, enable tag suggestions "
+                    "or adjust the tag similarity cutoff, then index your library."
+                )
+            if live and groups == self.visible_groups:
+                return
+            self.visible_groups = groups
             selected = self.groups.currentItem()
             selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
             selected_row = 0
@@ -76,11 +102,6 @@ class AutotagsView(QWidget):
                     if selected_id == group.id:
                         selected_row = row
                 self.groups.setCurrentRow(selected_row if groups else -1)
-            self.status.setText(
-                "Photos grouped by local AI labels"
-                if groups
-                else "No AI labels match six photos yet. Enable automatic tags in Search & tag settings, then index your library."
-            )
             self.select_group(self.groups.currentItem())
 
         def failed(message: str) -> None:
@@ -95,7 +116,7 @@ class AutotagsView(QWidget):
         self.pool.start(job)
 
     def select_group(self, item: QListWidgetItem | None) -> None:
-        """Show only the selected tag, or clear the grid when no group qualifies."""
+        """Show the selected tag or clear the grid when there are no groups."""
         self.grid.setVisible(item is not None)
         if item is None:
             self.model.filters = None
@@ -129,6 +150,7 @@ class AutotagsView(QWidget):
     def shutdown(self) -> None:
         """Cancel outstanding work and prevent late results from rebuilding the groups."""
         self.closing = True
+        self.live_refresh.stop()
         self.generation += 1
         for job in self.jobs | self.model.jobs:
             job.cancel.set()

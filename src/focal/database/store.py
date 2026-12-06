@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,7 @@ class Person(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String, default="")
     merged_into: Mapped[int | None] = mapped_column(ForeignKey("people.id"), nullable=True)
+    hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
 
 
 class Face(Base):
@@ -243,7 +245,7 @@ class BackgroundJob(Base):
 
 
 def supported_people(minimum_faces: int) -> Select[int | None]:
-    """Group support excludes manually ignored, missing and stale detections.
+    """Return visible identities with enough current support or a user correction.
 
     Automatic suppression is derived, never a permanent ignore: small groups remain
     available as clustering candidates and become visible when they gain matches.
@@ -260,6 +262,7 @@ def supported_people(minimum_faces: int) -> Select[int | None]:
             photo.trashed.is_(False),
             face.ignored.is_(False),
             person.merged_into.is_(None),
+            person.hidden.is_(False),
         )
         .group_by(face.person_id)
         .having(
@@ -295,6 +298,47 @@ class Store:
         from focal.database.migrate import upgrade_database
 
         upgrade_database(self.engine)
+
+    def photos_for_ai(self) -> tuple[int, Iterator[Photo]]:
+        """Return the starting photo count and a bounded, newest-capture-first iterator.
+
+        Equal capture times use ascending catalog IDs, matching normal library browsing.
+        The ID ceiling excludes new imports until a subsequent pass. Each page closes its
+        read session before inference begins.
+        """
+        with self.session() as session:
+            upper_id, total = session.execute(
+                select(func.max(Photo.id), func.count()).where(visible_photo())
+            ).one()
+
+        def pages() -> Iterator[Photo]:
+            """Advance through the indexed capture order without an offset or long transaction."""
+            if upper_id is None:
+                return
+            statement = (
+                select(Photo)
+                .where(visible_photo(), Photo.id <= upper_id)
+                .order_by(Photo.capture.desc(), Photo.id)
+            )
+            last: Photo | None = None
+            while True:
+                with self.session() as session:
+                    older = statement
+                    batch: list[Photo] = []
+                    if last is not None:
+                        # Separate seeks let the capture index skip both newer dates and
+                        # lower IDs, including long runs with the same timestamp.
+                        tied = statement.where(Photo.capture == last.capture, Photo.id > last.id)
+                        batch.extend(session.scalars(tied.limit(50)))
+                        older = statement.where(Photo.capture < last.capture)
+                    if len(batch) < 50:
+                        batch.extend(session.scalars(older.limit(50 - len(batch))))
+                yield from batch
+                if len(batch) < 50:
+                    return
+                last = batch[-1]
+
+        return total, pages()
 
     def page(
         self,

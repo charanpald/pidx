@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import CancelledError
 
-from PySide6.QtCore import QModelIndex, QThreadPool
+from PySide6.QtCore import QModelIndex, QThreadPool, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from focal.ai.explore import ExploreResult
@@ -25,13 +25,16 @@ class ExploreView(QWidget):
         pool: QThreadPool,
         viewer_pool: QThreadPool,
         semantic_pool: QThreadPool,
-        rank: Callable[[threading.Event], ExploreResult | None],
+        rank: Callable[[threading.Event, bool], ExploreResult | None],
         parent: QWidget | None = None,
+        *,
+        live_worker: Callable[[], QThreadPool | None] = lambda: None,
     ) -> None:
-        """Bind ranking to the shared semantic worker and browsing to the photo pool."""
+        """Bind ranking to the semantic worker or its read pool during active indexing."""
         super().__init__(parent)
         self.store, self.viewer_pool, self.semantic_pool = store, viewer_pool, semantic_pool
-        self.rank = rank
+        self.rank, self.live_worker = rank, live_worker
+        self.refresh_pending = False
         self.jobs: set[Job] = set()
         self.closing = False
 
@@ -61,16 +64,21 @@ class ExploreView(QWidget):
         layout.addWidget(self.grid, 1)
 
     def reload(self) -> None:
-        """Queue one ranking on the semantic worker, keeping prior results until it finishes."""
-        if self.jobs or self.closing:
+        """Keep prior results until the shared model or live reader returns one ranking."""
+        if self.closing:
             return
+        if self.jobs:
+            self.refresh_pending = True
+            return
+        live_pool = self.live_worker()
+        live = live_pool is not None
 
         def execute(
             cancel: threading.Event, progress: Callable[[str], None]
         ) -> ExploreResult | None:
             """Rank indexed photos locally while letting cancellation complete without an error."""
             try:
-                return self.rank(cancel)
+                return self.rank(cancel, live)
             except CancelledError:
                 return None
 
@@ -86,9 +94,15 @@ class ExploreView(QWidget):
             if result is None:
                 message = "Enable a local semantic model in Search & tag settings."
             elif not hits:
-                message = "Index photos in Search to browse them here."
+                message = (
+                    "Waiting for the first indexed photos…"
+                    if live
+                    else "Index photos in Search to browse them here."
+                )
             else:
                 message = f"{len(hits):,} photos ranked by estimated visual appeal and variety."
+                if live:
+                    message += " Showing photos indexed so far."
             if result and result.fallback_reason:
                 message += f" Explore used CPU. {result.fallback_reason}"
             self.status.setText(message)
@@ -100,15 +114,18 @@ class ExploreView(QWidget):
             self.cancel_button.setEnabled(False)
             if job.cancel.is_set() and not self.closing:
                 self.status.setText("Explore refresh cancelled.")
+            if self.refresh_pending and not self.closing:
+                self.refresh_pending = False
+                QTimer.singleShot(0, self.reload)
 
-        self.status.setText("Waiting for the local semantic worker…")
+        self.status.setText("Ranking indexed photos…")
         self.refresh_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.jobs.add(job)
         job.signals.result.connect(ready)
         job.signals.error.connect(self.error)
         job.signals.finished.connect(finished)
-        self.semantic_pool.start(job)
+        (live_pool or self.semantic_pool).start(job)
 
     def error(self, message: str) -> None:
         """Display a local ranking or gallery failure with its actionable detail."""
@@ -117,6 +134,7 @@ class ExploreView(QWidget):
 
     def cancel(self) -> None:
         """Cancel a queued or running ranking at its next checkpoint."""
+        self.refresh_pending = False
         for job in self.jobs:
             job.cancel.set()
 
