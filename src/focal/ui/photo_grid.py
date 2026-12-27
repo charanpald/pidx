@@ -323,8 +323,8 @@ class PhotoDelegate(QStyledItemDelegate):
         option: QStyleOptionViewItem,
         index: QModelIndex | QPersistentModelIndex,
     ) -> None:
-        """Paint an uncropped thumbnail, selection and focus rings, and the favorite badge."""
-        tile = option.rect.adjusted(2, 1, -2, -1)
+        """Paint a frameless, aspect-preserving thumbnail with selection, focus, and favorite cues."""
+        tile = option.rect.adjusted(4, 3, -4, -3)
         palette = option.palette
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
@@ -333,28 +333,52 @@ class PhotoDelegate(QStyledItemDelegate):
         outline = palette.color(QPalette.ColorRole.Link)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(
-            palette.color(
-                QPalette.ColorRole.AlternateBase if hovered else QPalette.ColorRole.Button
+
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        image_rect: QtCore.QRect | None = None
+        if isinstance(icon, QIcon) and not icon.isNull():
+            pixmap = icon.pixmap(self.view.iconSize())
+            if not pixmap.isNull():
+                logical = (QtCore.QSizeF(pixmap.size()) / pixmap.devicePixelRatio()).toSize()
+                scaled = logical.scaled(tile.size(), Qt.AspectRatioMode.KeepAspectRatio)
+                image_rect = QtCore.QRect(QtCore.QPoint(), scaled)
+                image_rect.moveCenter(tile.center())
+
+        frame = image_rect if image_rect is not None else tile
+        if selected or hovered or image_rect is None:
+            fill = palette.color(
+                QPalette.ColorRole.AlternateBase
+                if (hovered or selected)
+                else QPalette.ColorRole.Base
             )
-        )
-        painter.setPen(
-            QtGui.QPen(outline, 2) if selected else palette.color(QPalette.ColorRole.Mid)
-        )
-        painter.drawRoundedRect(tile, 10, 10)
+            painter.setBrush(fill)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(frame.adjusted(-3, -3, 3, 3), 10, 10)
+
+        if image_rect is not None:
+            clip = QtGui.QPainterPath()
+            clip.addRoundedRect(QtCore.QRectF(image_rect), 8, 8)
+            painter.save()
+            painter.setClipPath(clip)
+            icon.paint(painter, image_rect)
+            painter.restore()
+
+        if selected:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QtGui.QPen(outline, 2.5))
+            painter.drawRoundedRect(frame.adjusted(-2, -2, 2, 2), 9, 9)
+        elif hovered:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QtGui.QPen(palette.color(QPalette.ColorRole.Mid), 1))
+            painter.drawRoundedRect(frame.adjusted(-1, -1, 1, 1), 9, 9)
+
         if focused:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QtGui.QPen(outline, 1, Qt.PenStyle.DashLine))
-            painter.drawRoundedRect(tile.adjusted(2, 2, -2, -2), 7, 7)
-
-        icon = index.data(Qt.ItemDataRole.DecorationRole)
-        if isinstance(icon, QIcon) and not icon.isNull():
-            image = QtCore.QRect(QtCore.QPoint(), self.view.iconSize())
-            image.moveCenter(tile.center())
-            icon.paint(painter, image)
+            painter.drawRoundedRect(frame.adjusted(-4, -4, 4, 4), 11, 11)
 
         if index.data(FAVORITE_ROLE):
-            badge = QtCore.QRect(tile.right() - 25, tile.top() + 6, 20, 20)
+            badge = QtCore.QRect(frame.right() - 24, frame.top() + 6, 20, 20)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(highlight)
             painter.drawEllipse(badge)
@@ -383,7 +407,7 @@ class PhotoGrid(QListView):
         self.resize_thumbnails(160)
 
     def resize_thumbnails(self, size: int) -> None:
-        """Reserve horizontal gutters and compact vertical spacing around thumbnails."""
+        """Reserve balanced gutters and compact vertical spacing around rounded thumbnails."""
         self.setIconSize(QSize(size, size))
-        self.setGridSize(QSize(size + 20, size + 8))
+        self.setGridSize(QSize(size + 16, size + 8))
         self.scheduleDelayedItemsLayout()

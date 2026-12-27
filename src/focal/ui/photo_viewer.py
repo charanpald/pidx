@@ -142,10 +142,15 @@ class PhotoViewer(QtWidgets.QWidget):
         self.generation = 0
         self.setWindowTitle("pidx · Photo viewer")
         self.resize(1100, 760)
+        self.setContentsMargins(0, 0, 0, 0)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
-        toolbar = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.toolbar_bar = QtWidgets.QWidget()
+        self.toolbar_bar.setObjectName("viewerToolbar")
+        toolbar = QHBoxLayout(self.toolbar_bar)
+        toolbar.setContentsMargins(10, 8, 10, 8)
+        toolbar.setSpacing(6)
         if embedded:
             self.back_button = QPushButton(ui_icon("back", self.palette()), "Back")
             self.back_button.setToolTip("Return to thumbnails (Escape)")
@@ -154,7 +159,7 @@ class PhotoViewer(QtWidgets.QWidget):
         self.scene = QGraphicsScene(self)
         self.canvas = Canvas(self.scene)
         self.canvas.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        self.canvas.setBackgroundBrush(QtGui.QColor("#141615"))
+        self.canvas.setBackgroundBrush(QtGui.QColor("#0f1210"))
         if self.face_service is not None:
             self.canvas.viewport().setMouseTracking(True)
             self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -186,11 +191,13 @@ class PhotoViewer(QtWidgets.QWidget):
         self.favorite_button.clicked.connect(self.favorite)
         toolbar.addStretch(1)
         toolbar.addWidget(self.favorite_button)
-        layout.addLayout(toolbar)
+        layout.addWidget(self.toolbar_bar)
         layout.addWidget(self.canvas, 1)
         self.face_status: QLabel | None = None
         if self.face_service is not None:
             self.face_status = QLabel("No face labels for this photo")
+            self.face_status.setObjectName("viewerFaceStatus")
+            self.face_status.setContentsMargins(14, 6, 14, 8)
             self.face_status.hide()
             layout.addWidget(self.face_status)
         QShortcut(QKeySequence("Right"), self, lambda: self.navigate(1))
@@ -231,7 +238,12 @@ class PhotoViewer(QtWidgets.QWidget):
 
     def show_favorite(self, favorite: bool) -> None:
         """Show the current catalog favorite state with a filled star and accessible label."""
-        self.favorite_button.setIcon(ui_icon("star", self.palette(), filled=favorite))
+        self.favorite_button.setIcon(
+            ui_icon("star", self.palette(), accent=favorite, filled=favorite)
+        )
+        self.favorite_button.setProperty("active", favorite)
+        self.favorite_button.style().unpolish(self.favorite_button)
+        self.favorite_button.style().polish(self.favorite_button)
         self.favorite_button.setAccessibleName("Remove favorite" if favorite else "Add favorite")
 
     def load(self) -> None:

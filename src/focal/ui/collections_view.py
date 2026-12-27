@@ -152,8 +152,9 @@ class CollectionsView(QWidget):
         self.current: Collection | None = None
         self.closing = False
         layout = QVBoxLayout(self)
+        layout.setSpacing(10)
         title = QLabel(mode)
-        title.setStyleSheet("font-size:24px; font-weight:600; padding:10px")
+        title.setProperty("role", "pageHeading")
         layout.addWidget(title)
         controls = QHBoxLayout()
         self.kind = QComboBox()
@@ -201,8 +202,10 @@ class CollectionsView(QWidget):
             else "Select a group to browse. Similarity is a review suggestion, not proof of duplication."
         )
         self.status.setWordWrap(True)
+        self.status.setProperty("role", "mutedText")
         layout.addWidget(self.status)
         body = QHBoxLayout()
+        body.setSpacing(14)
         self.left = QWidget()
         left = QVBoxLayout(self.left)
         self.list = QListWidget()

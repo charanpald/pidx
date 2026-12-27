@@ -153,3 +153,19 @@ QSettings keys, existing cache sentinel, model fingerprints and catalog schema i
 Do not reset or relocate a user's catalog, presets or corrections as part of branding changes.
 The `focal` console command remains a backwards-compatible alias. New UI, launchers, artifacts and
 documentation must use `pidx`; original copyright notices and persisted format identifiers stay intact.
+
+
+# Development principles
+
+- Never modify original photographs.
+- Use synthetic or approved test images during development.
+- Never upload personal photos to external APIs without consent.
+- Design for libraries containing 100,000+ photographs.
+- Avoid loading full-resolution images into gallery views.
+- Use background workers for expensive image processing.
+- Make indexing resumable and idempotent.
+- Version embeddings and ML models.
+- Benchmark ML changes against a fixed evaluation dataset.
+- Preserve EXIF metadata and colour profiles.
+- Test database migrations against existing libraries.
+- Run relevant tests after making changes.

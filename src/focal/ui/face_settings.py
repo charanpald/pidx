@@ -74,7 +74,7 @@ class FaceSettings(QDialog):
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         heading = QLabel("Choose a face model")
-        heading.setStyleSheet("font-size: 22px; font-weight: 600; padding: 8px 0")
+        heading.setProperty("role", "pageHeading")
         layout.addWidget(heading)
         note = QLabel(
             "Choose a model, acknowledge its license, then download and use it. "
@@ -128,7 +128,7 @@ class FaceSettings(QDialog):
         self.license_ack.setChecked(config.license_accepted)
         form.addRow(self.license_ack)
         download_row = QHBoxLayout()
-        self.download_button = QPushButton("Download & use")
+        self.download_button = QPushButton("Download && use")
         self.download_button.clicked.connect(self.download)
         download_row.addWidget(self.download_button)
         self.cancel_download = QPushButton("Cancel download")

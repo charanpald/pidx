@@ -235,23 +235,40 @@ class SettingsDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("saveSettings")
         self.setStyleSheet(
             """
-            QLabel#settingsTitle { font-size: 26px; font-weight: 700; }
-            QLabel[settingsHint="true"] { color: palette(placeholder-text); }
-            QTabWidget::pane { border: 1px solid palette(mid); border-radius: 8px; }
-            QTabBar::tab { padding: 8px 13px; border-bottom: 2px solid transparent; }
-            QTabBar::tab:selected { border-bottom-color: palette(highlight); font-weight: 600; }
-            QTabBar::tab:hover, QTabBar::tab:focus { background: palette(alternate-base); }
+            QLabel#settingsTitle { font-size: 24px; font-weight: 700; }
+            QLabel[settingsHint="true"] { color: palette(placeholder-text); font-size: 12px; }
+            QTabWidget::pane {
+                background: palette(base);
+                border: 1px solid palette(mid);
+                border-radius: 8px;
+                top: -1px;
+            }
+            QTabBar::tab {
+                padding: 8px 14px;
+                border-bottom: 2px solid transparent;
+                color: palette(placeholder-text);
+            }
+            QTabBar::tab:selected {
+                border-bottom-color: palette(highlight);
+                color: palette(text);
+                font-weight: 600;
+            }
+            QTabBar::tab:hover, QTabBar::tab:focus {
+                background: palette(alternate-base);
+                color: palette(text);
+            }
             QGroupBox {
                 background: palette(base); border: 1px solid palette(mid); border-radius: 8px;
-                margin-top: 10px; padding: 10px; font-weight: 600;
+                margin-top: 12px; padding: 12px; font-weight: 600;
             }
-            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; }
+            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
             QGroupBox QWidget { font-weight: normal; }
-            QSpinBox { min-height: 23px; min-width: 104px; max-width: 128px; }
-            QListWidget { border: 1px solid palette(mid); border-radius: 6px; padding: 4px; }
-            QListWidget::item { padding: 5px; }
+            QSpinBox { min-height: 24px; min-width: 104px; max-width: 128px; }
+            QListWidget { border: 1px solid palette(mid); border-radius: 7px; padding: 4px; }
+            QListWidget::item { padding: 5px 7px; border-radius: 5px; }
             QPushButton#saveSettings:enabled {
-                background: palette(highlight); color: palette(highlighted-text); font-weight: 600;
+                background: palette(highlight); color: palette(highlighted-text);
+                border-color: palette(highlight); font-weight: 600;
             }
             QPushButton#saveSettings:focus:enabled { border-color: palette(highlighted-text); }
             """

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
+from importlib.resources import files
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -111,17 +112,19 @@ class MainWindow(QMainWindow):
         self.gallery_focus: QWidget | None = None
         self.gallery_fullscreen = False
         layout = QHBoxLayout(self.library_page)
-        layout.setContentsMargins(12, 12, 24, 14)
-        layout.setSpacing(24)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         self.sidebar_panel = QWidget()
         self.sidebar_panel.setObjectName("librarySidebar")
-        self.sidebar_panel.setFixedWidth(204)
+        self.sidebar_panel.setFixedWidth(216)
         sidebar_layout = QVBoxLayout(self.sidebar_panel)
-        sidebar_layout.setContentsMargins(10, 14, 10, 10)
+        sidebar_layout.setContentsMargins(12, 16, 12, 14)
+        sidebar_layout.setSpacing(6)
         brand_layout = QHBoxLayout()
-        brand_layout.setContentsMargins(9, 2, 0, 14)
+        brand_layout.setContentsMargins(8, 2, 4, 12)
+        brand_layout.setSpacing(10)
         brand_icon = QLabel()
-        brand_icon.setPixmap(QApplication.windowIcon().pixmap(32, 32))
+        brand_icon.setPixmap(QApplication.windowIcon().pixmap(28, 28))
         brand_layout.addWidget(brand_icon)
         brand = QLabel("pidx")
         brand.setObjectName("libraryBrand")
@@ -130,6 +133,7 @@ class MainWindow(QMainWindow):
         self.sidebar = QListWidget()
         self.sidebar.setObjectName("libraryNavigation")
         self.sidebar.setIconSize(QtCore.QSize(18, 18))
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._section_icons = {
             "All Photos": "photos",
             "Timeline": "timeline",
@@ -147,10 +151,13 @@ class MainWindow(QMainWindow):
         }
         for name in self._section_icons:
             self.sidebar.addItem(name)
-        sidebar_layout.addWidget(self.sidebar)
+        sidebar_layout.addWidget(self.sidebar, 1)
         layout.addWidget(self.sidebar_panel)
-        content = QVBoxLayout()
-        content.setSpacing(14)
+        main_pane = QWidget()
+        main_pane.setObjectName("libraryMain")
+        content = QVBoxLayout(main_pane)
+        content.setContentsMargins(24, 16, 24, 12)
+        content.setSpacing(12)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
         self.sidebar_toggle = QPushButton("Hide sidebar")
@@ -171,8 +178,8 @@ class MainWindow(QMainWindow):
         content.addLayout(toolbar)
         self.gallery_header = QWidget()
         heading = QVBoxLayout(self.gallery_header)
-        heading.setContentsMargins(2, 6, 2, 4)
-        heading.setSpacing(3)
+        heading.setContentsMargins(2, 4, 2, 2)
+        heading.setSpacing(2)
         self.gallery_title = QLabel("All Photos")
         self.gallery_title.setObjectName("galleryTitle")
         heading.addWidget(self.gallery_title)
@@ -270,19 +277,32 @@ class MainWindow(QMainWindow):
         content.addWidget(self.face_progress)
         content.addWidget(self.object_progress)
         self.progress = QProgressBar()
+        self.progress.setObjectName("libraryScanProgress")
         self.progress.setVisible(False)
+        self.progress.setMaximumHeight(6)
+        self.progress.setTextVisible(False)
         content.addWidget(self.progress)
-        bottom = QHBoxLayout()
+        bottom_bar = QWidget()
+        bottom_bar.setObjectName("libraryStatusBar")
+        bottom = QHBoxLayout(bottom_bar)
+        bottom.setContentsMargins(0, 8, 0, 0)
+        bottom.setSpacing(10)
         self.status = QLabel("Add a folder to start. Originals stay where they are.")
+        self.status.setObjectName("libraryStatusText")
         bottom.addWidget(self.status, 1)
         self.cancel_button = QPushButton("Cancel indexing")
         self.cancel_button.setEnabled(False)
+        self.cancel_button.setVisible(False)
         self.cancel_button.clicked.connect(self.cancel_jobs)
         bottom.addWidget(self.cancel_button)
         slider = QSlider(Qt.Orientation.Horizontal)
         slider.setRange(80, 256)
         slider.setValue(int(str(self.settings.value("thumbnail_size", 160))))
-        slider.setMaximumWidth(150)
+        slider.setMaximumWidth(140)
+        slider.setToolTip("Thumbnail size")
+        slider_label = QLabel("Thumbnail size")
+        slider_label.setObjectName("libraryStatusText")
+        bottom.addWidget(slider_label)
         for grid in [
             self.grid,
             self.search_view.grid,
@@ -298,8 +318,8 @@ class MainWindow(QMainWindow):
         slider.valueChanged.connect(self.timeline_view.resize_thumbnails)
         slider.valueChanged.connect(lambda value: self.settings.setValue("thumbnail_size", value))
         bottom.addWidget(slider)
-        content.addLayout(bottom)
-        layout.addLayout(content, 1)
+        content.addWidget(bottom_bar)
+        layout.addWidget(main_pane, 1)
         self.sidebar.currentTextChanged.connect(self.section)
         self.sidebar.setCurrentRow(0)
         self.apply_theme()
@@ -673,21 +693,21 @@ class MainWindow(QMainWindow):
         self.run_task(job)
 
     def apply_theme(self) -> None:
-        """Apply the palette and icons for the current desktop color scheme."""
+        """Apply the palette, stylesheet, and icons for the current desktop color scheme."""
         dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
         palette = QApplication.style().standardPalette()
         for role, light, night in (
-            (QPalette.ColorRole.Window, "#f6f5f1", "#171a19"),
-            (QPalette.ColorRole.Base, "#ffffff", "#1e2220"),
-            (QPalette.ColorRole.Button, "#ffffff", "#272d2a"),
-            (QPalette.ColorRole.Text, "#242b27", "#edf1eb"),
-            (QPalette.ColorRole.PlaceholderText, "#56645c", "#adbab0"),
-            (QPalette.ColorRole.WindowText, "#242b27", "#edf1eb"),
-            (QPalette.ColorRole.ButtonText, "#242b27", "#edf1eb"),
-            (QPalette.ColorRole.Mid, "#ced6cd", "#49564d"),
-            (QPalette.ColorRole.AlternateBase, "#e8eee7", "#2c3730"),
-            (QPalette.ColorRole.Link, "#256347", "#8ac8a4"),
-            (QPalette.ColorRole.Highlight, "#256347", "#316c50"),
+            (QPalette.ColorRole.Window, "#f7f7f5", "#141615"),
+            (QPalette.ColorRole.Base, "#ffffff", "#1b1e1c"),
+            (QPalette.ColorRole.Button, "#ffffff", "#232825"),
+            (QPalette.ColorRole.Text, "#1c211e", "#eef2ee"),
+            (QPalette.ColorRole.PlaceholderText, "#647068", "#9aa69e"),
+            (QPalette.ColorRole.WindowText, "#1c211e", "#eef2ee"),
+            (QPalette.ColorRole.ButtonText, "#1c211e", "#eef2ee"),
+            (QPalette.ColorRole.Mid, "#e2e5e0", "#2f3632"),
+            (QPalette.ColorRole.AlternateBase, "#eff2ee", "#252c28"),
+            (QPalette.ColorRole.Link, "#235c42", "#7fc49d"),
+            (QPalette.ColorRole.Highlight, "#235c42", "#2f6e50"),
             (QPalette.ColorRole.HighlightedText, "#ffffff", "#ffffff"),
         ):
             palette.setColor(role, QColor(night if dark else light))
@@ -697,49 +717,225 @@ class MainWindow(QMainWindow):
             QPalette.ColorRole.ButtonText,
         ):
             palette.setColor(
-                QPalette.ColorGroup.Disabled, role, QColor("#a3afa5" if dark else "#69736c")
+                QPalette.ColorGroup.Disabled, role, QColor("#6e7871" if dark else "#8c968f")
             )
         QApplication.setPalette(palette)
+        viewer_bar = "#181c1a" if dark else "#f2f3f0"
+        arrow_suffix = "-dark" if dark else ""
+        up_arrow = Path(str(files("focal").joinpath(f"resources/spin-up{arrow_suffix}.svg")))
+        down_arrow = Path(str(files("focal").joinpath(f"resources/spin-down{arrow_suffix}.svg")))
         self.setStyleSheet(
-            """
-            QWidget#librarySidebar, QWidget#libraryEmpty {
-                background: palette(base); border: 1px solid palette(mid); border-radius: 14px;
-            }
-            QLabel#libraryBrand { font-size: 28px; font-weight: 700; }
-            QListWidget#libraryNavigation {
-                background: transparent; border: 1px solid transparent;
-                border-radius: 10px; outline: 0;
-            }
-            QListWidget#libraryNavigation::item {
-                padding: 8px 11px; margin: 2px 0; border-radius: 8px;
-            }
-            QListWidget#libraryNavigation::item:hover { background: palette(alternate-base); }
-            QListWidget#libraryNavigation::item:selected {
-                background: palette(highlight); color: palette(highlighted-text);
-            }
-            QListWidget#libraryNavigation:focus { border: 1px solid palette(highlight); }
-            QPushButton {
-                padding: 7px 11px; border: 1px solid palette(mid); border-radius: 8px;
-            }
-            QPushButton { background: palette(button); }
-            QPushButton:hover:enabled, QPushButton:pressed:enabled {
-                background: palette(alternate-base);
-            }
-            QPushButton#addFolder:enabled {
+            f"""
+            QMenuBar {{
+                background: palette(window);
+                border-bottom: 1px solid palette(mid);
+                padding: 2px 6px;
+            }}
+            QMenuBar::item {{ padding: 4px 8px; border-radius: 5px; }}
+            QMenuBar::item:selected {{ background: palette(alternate-base); }}
+            QWidget#librarySidebar {{
+                background: palette(base);
+                border-right: 1px solid palette(mid);
+            }}
+            QWidget#libraryEmpty {{
+                background: palette(base);
+                border: 1px solid palette(mid);
+                border-radius: 14px;
+            }}
+            QLabel#libraryBrand {{ font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }}
+            QListWidget#libraryNavigation {{
+                background: transparent; border: 0; outline: 0;
+            }}
+            QListWidget#libraryNavigation::item {{
+                padding: 7px 10px; margin: 1px 0; border-radius: 7px; font-size: 13px;
+                border: 1px solid transparent;
+            }}
+            QListWidget#libraryNavigation::item:hover {{ background: palette(alternate-base); }}
+            QListWidget#libraryNavigation::item:selected {{
+                background: palette(highlight); color: palette(highlighted-text); font-weight: 600;
+            }}
+            QListWidget#libraryNavigation:focus {{ border: 0; }}
+            QListWidget#libraryNavigation::item:selected:focus {{
+                border: 1px solid palette(highlighted-text);
+            }}
+            QPushButton {{
+                min-height: 20px;
+                padding: 6px 11px;
+                border: 1px solid palette(mid);
+                border-radius: 7px;
+                background: palette(button);
+                font-size: 13px;
+            }}
+            QPushButton:hover:enabled {{ background: palette(alternate-base); }}
+            QPushButton:pressed:enabled {{ background: palette(mid); }}
+            QPushButton:disabled {{ color: palette(placeholder-text); }}
+            QPushButton#addFolder:enabled, QPushButton[active="true"]:enabled {{
                 background: palette(highlight); color: palette(highlighted-text);
                 border-color: palette(highlight); font-weight: 600;
-            }
-            QPushButton#addFolder:hover:enabled { border-color: palette(highlighted-text); }
-            QPushButton:focus, QPushButton#addFolder:focus {
+            }}
+            QPushButton#addFolder:hover:enabled, QPushButton[active="true"]:hover:enabled {{
+                border-color: palette(link);
+            }}
+            QPushButton:focus {{ border-color: palette(highlight); }}
+            QPushButton#addFolder:focus:enabled {{ border-color: palette(highlighted-text); }}
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+                min-height: 20px;
+                padding: 5px 9px;
+                border: 1px solid palette(mid);
+                border-radius: 7px;
+                background: palette(base);
+                font-size: 13px;
+            }}
+            QSpinBox, QDoubleSpinBox {{ padding-right: 26px; }}
+            QLineEdit#searchQuery {{
+                min-height: 24px;
+                padding: 7px 12px;
+                border-radius: 9px;
+                font-size: 14px;
+            }}
+            QComboBox::drop-down {{ width: 24px; border: 0; }}
+            QSpinBox::up-button, QDoubleSpinBox::up-button,
+            QSpinBox::down-button, QDoubleSpinBox::down-button {{
+                width: 20px;
+                background: transparent;
+                border-left: 1px solid palette(mid);
+                subcontrol-origin: border;
+            }}
+            QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-position: top right; }}
+            QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-position: bottom right; }}
+            QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+                image: url("{up_arrow.as_posix()}"); width: 8px; height: 8px;
+            }}
+            QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+                image: url("{down_arrow.as_posix()}"); width: 8px; height: 8px;
+            }}
+            QSpinBox::up-button, QDoubleSpinBox::up-button {{
+                border-top-right-radius: 6px;
+            }}
+            QSpinBox::down-button, QDoubleSpinBox::down-button {{
+                border-bottom-right-radius: 6px;
+            }}
+            QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+            QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+                background: palette(alternate-base);
+            }}
+            QCheckBox, QRadioButton {{ spacing: 8px; }}
+            QMenu {{
+                background: palette(base);
+                border: 1px solid palette(mid);
+                border-radius: 8px;
+                padding: 5px;
+            }}
+            QMenu::item {{ padding: 6px 28px 6px 22px; border-radius: 5px; }}
+            QMenu::item:selected {{
+                background: palette(highlight); color: palette(highlighted-text);
+            }}
+            QMenu::separator {{ height: 1px; background: palette(mid); margin: 5px 8px; }}
+            QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
                 border-color: palette(highlight);
-            }
-            QPushButton#addFolder:focus:enabled { border-color: palette(highlighted-text); }
-            QLabel#galleryTitle { font-size: 32px; font-weight: 700; }
-            QLabel#libraryEmptyTitle { font-size: 22px; font-weight: 700; }
-            QLabel#libraryEmptyIcon { background: palette(alternate-base); border-radius: 16px; }
-            QLabel#libraryCount, QLabel#libraryEmptyHint { color: palette(placeholder-text); }
-            QListView#photoGallery { background: palette(window); }
-            QListView { border: 0; }
+            }}
+            QLabel#galleryTitle {{ font-size: 28px; font-weight: 700; letter-spacing: -0.4px; }}
+            QLabel[role="pageHeading"] {{
+                font-size: 24px; font-weight: 700; padding: 2px 0 6px 0;
+            }}
+            QLabel[role="sectionHeading"] {{
+                font-size: 15px; font-weight: 600; padding: 10px 4px 4px 4px;
+            }}
+            QLabel[role="mutedText"], QLabel#libraryCount, QLabel#libraryEmptyHint,
+            QLabel#libraryStatusText, QLabel#viewerFaceStatus, QLabel#tagReviewHint {{
+                color: palette(placeholder-text);
+                font-size: 12px;
+            }}
+            QLabel#libraryEmptyTitle {{ font-size: 20px; font-weight: 700; }}
+            QLabel#libraryEmptyIcon {{ background: palette(alternate-base); border-radius: 14px; }}
+            QWidget#libraryStatusBar {{ border-top: 1px solid palette(mid); }}
+            QWidget#viewerToolbar {{
+                background: {viewer_bar};
+                border-bottom: 1px solid palette(mid);
+            }}
+            QLabel#viewerFaceStatus {{
+                background: {viewer_bar};
+                border-top: 1px solid palette(mid);
+            }}
+            QListView#photoGallery {{ background: palette(window); }}
+            QListView {{ border: 0; }}
+            QListWidget#peopleGallery, QListWidget#faceGallery {{
+                background: transparent; border: 0; padding: 4px;
+            }}
+            QListWidget#peopleGallery::item, QListWidget#faceGallery::item {{
+                margin: 3px; padding: 6px; border: 1px solid transparent; border-radius: 9px;
+            }}
+            QListWidget#peopleGallery::item:hover, QListWidget#faceGallery::item:hover {{
+                background: palette(alternate-base);
+            }}
+            QListWidget#peopleGallery::item:selected, QListWidget#faceGallery::item:selected {{
+                background: palette(alternate-base); color: palette(text);
+                border-color: palette(highlight);
+            }}
+            QListWidget, QTreeWidget {{
+                background: palette(base);
+                border: 1px solid palette(mid);
+                border-radius: 8px;
+                padding: 4px;
+            }}
+            QListWidget::item, QTreeWidget::item {{
+                padding: 5px 6px;
+                border-radius: 5px;
+            }}
+            QListWidget::item:hover, QTreeWidget::item:hover {{
+                background: palette(alternate-base);
+            }}
+            QListWidget::item:selected, QTreeWidget::item:selected {{
+                background: palette(highlight);
+                color: palette(highlighted-text);
+            }}
+            QListWidget:focus, QTreeWidget:focus {{ border-color: palette(highlight); }}
+            QProgressBar {{
+                border: 1px solid palette(mid);
+                border-radius: 5px;
+                background: palette(base);
+                text-align: center;
+                max-height: 14px;
+                font-size: 11px;
+            }}
+            QProgressBar::chunk {{ background: palette(highlight); border-radius: 4px; }}
+            QProgressBar#libraryScanProgress {{
+                border: 0; background: palette(alternate-base); max-height: 6px;
+            }}
+            QProgressBar#libraryScanProgress::chunk {{ border-radius: 3px; }}
+            QSlider::groove:horizontal {{
+                height: 4px;
+                border-radius: 2px;
+                background: palette(mid);
+            }}
+            QSlider::sub-page:horizontal {{
+                height: 4px;
+                border-radius: 2px;
+                background: palette(highlight);
+            }}
+            QSlider::handle:horizontal {{
+                width: 14px;
+                height: 14px;
+                margin: -5px 0;
+                border-radius: 7px;
+                border: 1px solid palette(mid);
+                background: palette(base);
+            }}
+            QSlider::handle:horizontal:hover {{ border-color: palette(highlight); }}
+            QScrollBar:vertical {{
+                background: transparent;
+                width: 10px;
+                margin: 2px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: palette(mid);
+                border-radius: 4px;
+                min-height: 28px;
+            }}
+            QScrollBar::handle:vertical:hover {{ background: palette(placeholder-text); }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+            QSplitter::handle {{ background: palette(mid); width: 1px; height: 1px; }}
             """
         )
         for row, glyph in enumerate(self._section_icons.values()):
@@ -1063,6 +1259,7 @@ class MainWindow(QMainWindow):
             if not isValid(self.cancel_button):
                 return
             self.cancel_button.setEnabled(bool(self.jobs))
+            self.cancel_button.setVisible(bool(self.jobs))
             if not self.closing and not self.maintenance_mode:
                 if key in self.pending_folders:
                     self.pending_folders.discard(key)
@@ -1082,6 +1279,7 @@ class MainWindow(QMainWindow):
         self.jobs.add(job)
         self.folder_scans[key] = job
         self.cancel_button.setEnabled(True)
+        self.cancel_button.setVisible(True)
         self.status.setText(f"Queued {folder}…")
         self.scan_pool.start(job)
 

@@ -40,6 +40,7 @@ class TagReview(QWidget):
             "AI tags are suggestions, not proof of image contents. Only accepted tags are used by filters."
         )
         note.setWordWrap(True)
+        note.setObjectName("tagReviewHint")
         layout.addWidget(note)
         self.tags = QListWidget()
         layout.addWidget(self.tags, 1)
@@ -56,7 +57,9 @@ class TagReview(QWidget):
         self.removed = QCheckBox("Show removed tags")
         self.removed.toggled.connect(lambda _: self.refresh())
         layout.addWidget(self.removed)
-        layout.addWidget(QLabel("Albums"))
+        albums_heading = QLabel("Albums")
+        albums_heading.setProperty("role", "sectionHeading")
+        layout.addWidget(albums_heading)
         self.albums = QListWidget()
         self.albums.setMaximumHeight(120)
         layout.addWidget(self.albums)

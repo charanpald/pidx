@@ -87,17 +87,13 @@ class TimelineView(QWidget):
         self.days: list[tuple[DayGrid, PhotoModel]] = []
         layout = QVBoxLayout(self)
         body = QHBoxLayout()
+        body.setSpacing(14)
         navigation = QVBoxLayout()
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setAccessibleName("Timeline years and months")
         self.tree.setUniformRowHeights(True)
         self.tree.setFixedWidth(168)
-        self.tree.setStyleSheet(
-            "QTreeWidget { border: 1px solid palette(mid); border-radius: 8px; padding: 4px; }"
-            "QTreeWidget:focus { border-color: palette(highlight); }"
-            "QTreeWidget::item { padding: 4px 2px; }"
-        )
         self.tree.currentItemChanged.connect(self.select_date)
         navigation.addWidget(self.tree, 1)
         year_paging = QHBoxLayout()
@@ -116,6 +112,7 @@ class TimelineView(QWidget):
         controls = QHBoxLayout()
         self.status = QLabel()
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.status.setProperty("role", "mutedText")
         controls.addWidget(self.status, 1)
         self.previous = QPushButton("Previous")
         self.previous.setAccessibleName("Previous photo page")
@@ -278,7 +275,7 @@ class TimelineView(QWidget):
         """Insert a date heading and a grid linked to its absolute viewer position."""
         heading = date_label(key, "dddd, d MMMM yyyy")
         title = QLabel(heading)
-        title.setStyleSheet("font-size: 16px; font-weight: 600; padding: 8px 4px")
+        title.setProperty("role", "sectionHeading")
         self.sections.insertWidget(self.sections.count() - 1, title)
         model = PhotoModel(self.store, self.pool, photos)
         grid = DayGrid(model, self.thumbnail_size)

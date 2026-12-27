@@ -104,7 +104,7 @@ class SemanticSettings(QDialog):
         self.ack.setChecked(config.license_accepted)
         form.addRow(self.ack)
         row = QHBoxLayout()
-        self.download_button = QPushButton("Download & use")
+        self.download_button = QPushButton("Download && use")
         self.download_button.clicked.connect(self.download)
         self.cancel_button = QPushButton("Cancel download")
         self.cancel_button.clicked.connect(self.cancel_download)

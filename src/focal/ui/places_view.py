@@ -45,7 +45,7 @@ class PlacesView(QWidget):
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
         heading = QLabel("Places")
-        heading.setStyleSheet("font-size:24px; font-weight:600; padding:10px")
+        heading.setProperty("role", "pageHeading")
         header.addWidget(heading, 1)
         refresh = QPushButton("Refresh places")
         refresh.clicked.connect(self.reload)
@@ -53,6 +53,7 @@ class PlacesView(QWidget):
         layout.addLayout(header)
 
         content = QHBoxLayout()
+        content.setSpacing(14)
         picker = QVBoxLayout()
         self.search = QLineEdit()
         self.search.setAccessibleName("Search places")
@@ -68,6 +69,7 @@ class PlacesView(QWidget):
 
         gallery = QVBoxLayout()
         self.title = QLabel("All geotagged photos")
+        self.title.setProperty("role", "sectionHeading")
         gallery.addWidget(self.title)
         self.model = PhotoModel(store, pool)
         self.model.filters = SearchFilters(geo_bounds=WORLD_BOUNDS)
@@ -78,6 +80,7 @@ class PlacesView(QWidget):
         content.addLayout(gallery, 3)
         layout.addLayout(content, 1)
         self.status = QLabel("Location data © GeoNames (CC BY 4.0)")
+        self.status.setProperty("role", "mutedText")
         layout.addWidget(self.status)
 
         self.search.textChanged.connect(self.filter_places)
