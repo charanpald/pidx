@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from html import escape
 from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
-from PySide6.QtCore import QEvent, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsView,
     QHBoxLayout,
+    QLabel,
+    QMenu,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
 )
 
+from focal.ai.faces import FaceCard, FaceService
 from focal.core.images import decode_image
 from focal.core.jobs import Job
 from focal.database.store import Photo, Store
@@ -28,6 +33,42 @@ class Canvas(QGraphicsView):
     """Provide fit, zoom, and pan behavior for the displayed photo."""
 
     fit_mode = True
+    hovered_face: FaceRegion | None = None
+
+    def face_at(self, point: QPoint) -> FaceRegion | None:
+        """Find the face hit region at a position in the viewport."""
+        item = self.itemAt(point)
+        return item if isinstance(item, FaceRegion) else None
+
+    def highlight_face(self, face: FaceRegion | None) -> None:
+        """Highlight only the face under the pointer and use an arrow when idle."""
+        if self.hovered_face is not face:
+            if self.hovered_face is not None:
+                self.hovered_face.set_highlighted(False)
+            if face is not None:
+                face.set_highlighted(True)
+            self.hovered_face = face
+        self.viewport().setCursor(
+            Qt.CursorShape.PointingHandCursor if face is not None else Qt.CursorShape.ArrowCursor
+        )
+
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
+        """Hit-test pointer movement directly and leave pressed-button movement to panning."""
+        super().mouseMoveEvent(event)
+        if event.buttons() == Qt.MouseButton.NoButton:
+            self.highlight_face(self.face_at(event.position().toPoint()))
+
+    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
+        """Restore hover feedback after releasing a drag."""
+        super().mouseReleaseEvent(event)
+        if event.buttons() == Qt.MouseButton.NoButton:
+            self.highlight_face(self.face_at(event.position().toPoint()))
+
+    def viewportEvent(self, event: QEvent) -> bool:
+        """Clear the face outline when the pointer leaves the photo viewport."""
+        if event.type() == QEvent.Type.Leave:
+            self.highlight_face(None)
+        return super().viewportEvent(event)
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
         """Refit the displayed content when the widget changes size."""
@@ -43,11 +84,34 @@ class Canvas(QGraphicsView):
             self.scale(factor, factor)
 
 
+class FaceRegion(QGraphicsRectItem):
+    """Highlight a hovered face in image coordinates while allowing drag-to-pan."""
+
+    def __init__(self, rect: QRectF, face: FaceCard) -> None:
+        """Bind the transparent hit region to a catalog face."""
+        super().__init__(rect)
+        self.face = face
+        self.setPen(QtGui.QPen(Qt.PenStyle.NoPen))
+        self.setBrush(QtGui.QBrush(QtGui.QColor(0, 0, 0, 0)))
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setToolTip(f"<p>{escape(face.name)}<br>Right-click to change the name</p>")
+        self.setZValue(1)
+
+    def set_highlighted(self, highlighted: bool) -> None:
+        """Toggle the outline, keeping its stroke width constant across zoom levels."""
+        outline = QtGui.QPen(Qt.PenStyle.NoPen)
+        if highlighted:
+            outline = QtGui.QPen(QtGui.QColor("#ffd166"), 2)
+            outline.setCosmetic(True)
+        self.setPen(outline)
+
+
 class PhotoViewer(QtWidgets.QWidget):
     """Display and navigate originals in the current filtered library."""
 
     backRequested = Signal()
     drained = Signal()
+    personNameRequested = Signal(int, str)
 
     def __init__(
         self,
@@ -59,10 +123,14 @@ class PhotoViewer(QtWidgets.QWidget):
         browse: dict | None = None,
         *,
         embedded: bool = False,
+        face_service: FaceService | None = None,
     ) -> None:
         """Bind filtered navigation and view controls to background original-image decoding."""
         super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Window)
         self.embedded = embedded
+        self.face_service = face_service
+        self.face_job: Job | None = None
+        self.face_regions: list[FaceRegion] = []
         self.favorite_changes: dict[int, bool] = {}
         self.photos, self.position, self.store, self.pool = photos, position, store, pool
         self.browse = browse
@@ -87,7 +155,12 @@ class PhotoViewer(QtWidgets.QWidget):
         self.canvas = Canvas(self.scene)
         self.canvas.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         self.canvas.setBackgroundBrush(QtGui.QColor("#141615"))
+        if self.face_service is not None:
+            self.canvas.viewport().setMouseTracking(True)
+            self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.canvas.customContextMenuRequested.connect(self.face_menu)
         self.canvas.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.canvas.highlight_face(None)
         self.canvas.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.canvas.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.canvas.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -115,6 +188,11 @@ class PhotoViewer(QtWidgets.QWidget):
         toolbar.addWidget(self.favorite_button)
         layout.addLayout(toolbar)
         layout.addWidget(self.canvas, 1)
+        self.face_status: QLabel | None = None
+        if self.face_service is not None:
+            self.face_status = QLabel("No face labels for this photo")
+            self.face_status.hide()
+            layout.addWidget(self.face_status)
         QShortcut(QKeySequence("Right"), self, lambda: self.navigate(1))
         QShortcut(QKeySequence("Left"), self, lambda: self.navigate(-1))
         QShortcut(QKeySequence("F11"), self, self.toggle_fullscreen)
@@ -163,6 +241,10 @@ class PhotoViewer(QtWidgets.QWidget):
         self.generation += 1
         generation = self.generation
         self.canvas.resetTransform()
+        self.canvas.highlight_face(None)
+        if self.face_status is not None:
+            self.face_status.hide()
+        self.face_regions.clear()
         self.scene.clear()
         self.current = None
         self.favorite_button.setEnabled(False)
@@ -208,6 +290,7 @@ class PhotoViewer(QtWidgets.QWidget):
                 self.show_favorite(photo.favorite)
                 self.favorite_button.setEnabled(not self.busy)
                 self.fit()
+                self.refresh_faces()
 
         job.signals.result.connect(ready)
 
@@ -220,11 +303,17 @@ class PhotoViewer(QtWidgets.QWidget):
                 self.canvas.centerOn(error)
 
         job.signals.error.connect(failed)
+        self.submit_read(job)
+
+    def submit_read(self, job: Job) -> None:
+        """Track cancellable viewer reads until their signals have drained."""
 
         def finished() -> None:
             """Release completed worker state and update the available controls."""
             self.jobs.discard(job)
             self.decode_jobs.discard(job)
+            if self.face_job is job:
+                self.face_job = None
             if not self.jobs:
                 self.drained.emit()
 
@@ -232,6 +321,55 @@ class PhotoViewer(QtWidgets.QWidget):
         self.jobs.add(job)
         self.decode_jobs.add(job)
         self.pool.start(job, 20)
+
+    def refresh_faces(self) -> None:
+        """Load current supported face regions without decoding or moving the photo again."""
+        service, photo, status = self.face_service, self.current, self.face_status
+        if service is None or photo is None or status is None:
+            return
+        if self.face_job is not None:
+            self.face_job.cancel.set()
+        generation = self.generation
+        job = Job(lambda cancel, progress: service.faces(photo_id=photo.id, limit=None))
+
+        def ready(faces: list[FaceCard]) -> None:
+            """Replace hit regions only if this read still applies to the displayed photo."""
+            if generation != self.generation or job.cancel.is_set():
+                return
+            self.canvas.highlight_face(None)
+            for region in self.face_regions:
+                self.scene.removeItem(region)
+            self.face_regions.clear()
+            width, height = self.scene.width(), self.scene.height()
+            for face in faces:
+                x1, y1, x2, y2 = face.box
+                region = FaceRegion(
+                    QRectF(x1 * width, y1 * height, (x2 - x1) * width, (y2 - y1) * height), face
+                )
+                self.scene.addItem(region)
+                self.face_regions.append(region)
+            status.setVisible(not faces)
+            viewport = self.canvas.viewport()
+            if viewport.underMouse():
+                point = viewport.mapFromGlobal(QtGui.QCursor.pos())
+                self.canvas.highlight_face(self.canvas.face_at(point))
+
+        job.signals.result.connect(ready)
+        self.face_job = job
+        self.submit_read(job)
+
+    def face_menu(self, point: QPoint) -> None:
+        """Offer a group rename for the face at this viewport position."""
+        region = self.canvas.face_at(point)
+        if region is None or region.face.person_id is None:
+            return
+        face = region.face
+        menu = QMenu(self)
+        menu.addAction(
+            "Change person name…", lambda: self.personNameRequested.emit(face.person_id, face.name)
+        )
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.canvas.viewport().mapToGlobal(point))
 
     def fit(self) -> None:
         """Fit the complete displayed image into the available viewer canvas."""
@@ -299,5 +437,6 @@ class PhotoViewer(QtWidgets.QWidget):
             event.ignore()
             QTimer.singleShot(50, self.close)
             return
+        self.canvas.highlight_face(None)
         self.scene.clear()
         super().closeEvent(event)

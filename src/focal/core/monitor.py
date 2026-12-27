@@ -49,7 +49,7 @@ class LibraryMonitor(QObject):
         self.pending.clear()
         if self.watcher.directories():
             self.watcher.removePaths(self.watcher.directories())
-        if not config.monitoring:
+        if not config.monitoring or not roots:
             return
         self.debounce.setInterval(config.debounce_ms)
         self.periodic.start(config.reconcile_seconds * 1000)

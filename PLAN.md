@@ -39,7 +39,9 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Background detection/aligned embeddings; normalized boxes, private external embeddings and face crops.
 - [x] Model fingerprinting, checksum-specific caching including zero-face results, corruption repair and retry.
 - [x] Automatic normalized-cosine grouping into anonymous people; no automatic real-world naming.
-- [x] Paginated People list sorted by face count, with face thumbnails sorted by descending capture date, inline renaming, and face review and corrections.
+- [x] Paginated People gallery with representative face crops sorted by group face count, with face thumbnails sorted by descending capture date, inline renaming, and face review and corrections.
+- [x] Confirm a merge when an inline name matches an existing person group.
+- [x] Hover over a face in the photo viewer to see its outline and name, or right-click to rename its group.
 - [x] Double-click a face thumbnail to open its original in the full photo viewer.
 - [x] Persistent locks/rejections preserved during regrouping and same-version asset regeneration.
 - [x] Person-filtered virtual photo browsing.
@@ -101,7 +103,8 @@ Forced-kill orphan cleanup and the 100k real-photo benchmark remain outstanding;
 - [x] Batch favorites, catalog ratings (0–5), rating sorting/filtering and batch editing.
 - [x] Recoverable catalog Trash, including records whose originals are missing; restore preserves
   tags, albums, favorites and face corrections. Settings can move all indexed photos to Trash after
-  confirmation. No original-file deletion or permanent purge.
+  confirmation. Empty Trash permanently removes entries from the Trash view while retaining
+  originals and catalog edits.
 - [x] GPS normalization and a searchable offline Places tree grouped by country, with galleries for
   each city or town, all geotagged photos, and outlying locations. Bundled GeoNames population and
   distance estimates fold smaller nearby localities into larger urban groups.
@@ -329,6 +332,10 @@ legacy storage paths, catalog and persisted format identifiers remain compatible
 
 ## Folder indexing performance
 
+Adding a folder opens All Photos so imported photos are visible immediately as they are indexed.
+During a folder scan, committed photos refresh the active sidebar view periodically. Switching
+sections queries the current catalog, and scan completion refreshes the final results.
+
 JPEG thumbnails use reduced-size decoding while retaining original oriented dimensions. The scanner
 reads existing catalog state in bounded batches and keeps per-file writes and cancellation.
 On this host, 80 generated 12-megapixel JPEGs imported in 1.08 s, down from 5.81 s. For 1,000
@@ -360,3 +367,14 @@ photo checks. Model preparation, face grouping and vector-index builds show acti
 - [x] Full-screen photo viewer with F11 and Escape support.
 - [x] Collapsible library sidebar with a saved visibility preference.
 - [x] Settings dialog with grouped controls and palette-aware styling.
+
+## Catalog Trash recovery
+
+Rescanning preserves catalog Trash status. The Trash view can restore selected photos or all
+trashed photos after confirmation, preserving catalog edits and leaving original files in place.
+
+## Library folder removal
+
+Removing a library folder cancels its scans and discards queued watch work. Removing the last
+folder also pauses AI indexing. Previously indexed photos remain available in the catalog, and
+Resume AI indexing can process them on demand.

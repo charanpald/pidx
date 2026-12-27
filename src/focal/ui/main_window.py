@@ -86,6 +86,8 @@ class MainWindow(QMainWindow):
         self.jobs: set[Job] = set()
         self.tasks: set[Job] = set()
         self.active_folders: set[str] = set()
+        self.folder_scans: dict[str, Job] = {}
+        self.monitor_request = 0
         self.viewer_pool = QThreadPool(self)
         self.viewer_pool.setMaxThreadCount(1)
         self.showing_people = False
@@ -355,11 +357,15 @@ class MainWindow(QMainWindow):
         label_controls(self)
         self.model.refresh()
         self.monitor = LibraryMonitor(self.pool, self)
-        self.monitor.changed.connect(lambda folder: self.import_folder(Path(folder)))
+        self.monitor.changed.connect(lambda folder: self.import_folder(Path(folder), saved=True))
         self.apply_config(self.config)
         startup = Job(lambda cancel, progress: self.journal.recover())
         startup.signals.result.connect(self.recover_startup_jobs)
         self.run_task(startup)
+        self.import_refresh = QTimer(self)
+        self.import_refresh.setSingleShot(True)
+        self.import_refresh.setInterval(1500)
+        self.import_refresh.timeout.connect(self.refresh_import_view)
         self.cache_timer = QTimer(self)
         self.cache_timer.setInterval(60000)
         self.cache_timer.timeout.connect(self.trim_cache)
@@ -399,11 +405,13 @@ class MainWindow(QMainWindow):
         """Load saved roots and configure bounded watches outside maintenance or shutdown."""
         if self.closing or self.maintenance_mode:
             return
+        self.monitor_request += 1
+        request = self.monitor_request
         job = Job(lambda cancel, progress: self.store.folders())
 
         def ready(roots: list[str]) -> None:
             """Apply a completed worker result only to the current view generation."""
-            if not self.closing and not self.maintenance_mode:
+            if not self.closing and not self.maintenance_mode and request == self.monitor_request:
                 self.monitor.configure(
                     roots,
                     self.config,
@@ -600,6 +608,7 @@ class MainWindow(QMainWindow):
                     "Wait for search work to finish or cancel it before changing models.",
                 )
 
+        dialog.folderRemoved.connect(self.folder_removed)
         dialog.faceSettingsRequested.connect(face_settings)
         dialog.semanticSettingsRequested.connect(semantic_settings)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
@@ -614,7 +623,7 @@ class MainWindow(QMainWindow):
                 old_cache = self.cache
                 self.apply_config(dialog.config)
                 for folder in dialog.added_folders:
-                    self.import_folder(Path(folder))
+                    self.add_photo_folder(Path(folder))
                 if old_cache != self.cache:
                     self.rescan_folders()
                 self.trim_cache()
@@ -825,7 +834,15 @@ class MainWindow(QMainWindow):
         """Prompt for a local photo directory and queue a non-destructive import."""
         folder = QFileDialog.getExistingDirectory(self, "Add photo folder")
         if folder:
-            self.import_folder(Path(folder))
+            self.add_photo_folder(Path(folder))
+
+    def add_photo_folder(self, folder: Path) -> None:
+        """Open All Photos so a user-initiated import is visible as it indexes."""
+        if self.closing or self.maintenance_mode:
+            return
+        self.return_to_gallery()
+        self.sidebar.setCurrentRow(0)
+        self.import_folder(folder)
 
     def run_task(self, job: Job) -> None:
         """Retain a general worker until its completion signal releases UI references."""
@@ -858,7 +875,7 @@ class MainWindow(QMainWindow):
         self.empty_add.setVisible(can_import)
         self.empty_hint.setVisible(self.model.person_id is None)
         self.empty_hint.setText(
-            "Choose a folder or drop it here. Your originals stay in place."
+            "Choose a folder or drop it here. To recover previously indexed photos, open Trash."
             if can_import
             else "Mark a photo as a favorite to find it here."
         )
@@ -872,13 +889,47 @@ class MainWindow(QMainWindow):
             if not folders:
                 self.status.setText("No library folders yet. Use Add folder to import photos.")
             for folder in folders:
-                self.import_folder(Path(folder))
+                self.import_folder(Path(folder), saved=True)
 
         job.signals.result.connect(ready)
         self.run_task(job)
 
+    def refresh_import_view(self) -> None:
+        """Refresh the active sidebar view from committed photos, coalescing scan updates."""
+        if not self.jobs or self.closing or self.maintenance_mode:
+            return
+        if self.viewer is not None:
+            self.import_refresh.start()
+            return
+        if self.extra_section == "Explore":
+            # New originals need semantic embeddings before they can change the ranking.
+            model = self.explore_view.model
+        elif self.extra_section:
+            view = self.extra_views[self.extra_section]
+            if view.jobs:
+                self.import_refresh.start()
+            elif view is self.autotags_view:
+                self.autotags_view.reload(live=True)
+            else:
+                view.reload()
+            return
+        elif self.showing_people:
+            if self.people_view.jobs:
+                self.import_refresh.start()
+            else:
+                self.people_view.reload(live=True)
+            return
+        else:
+            model = self.search_view.model if self.showing_search else self.model
+        if model.fetching:
+            self.import_refresh.start()
+        else:
+            model.refresh()
+
     def scan_progress(self, detail: ScanProgress) -> None:
         """Display discovered, checked, indexed, and failed file counters."""
+        if not isValid(self.progress) or not isValid(self.status):
+            return
         self.progress.setVisible(True)
         if detail.phase == "Discovering":
             self.progress.setRange(0, 0)
@@ -891,11 +942,27 @@ class MainWindow(QMainWindow):
                 f"{detail.indexed:,} indexed · {detail.errors} errors · {detail.current}"
             )
 
-    def import_folder(self, folder: Path, job_id: str | None = None) -> None:
+    def folder_removed(self, path: str, roots_remain: bool) -> None:
+        """Cancel work for a removed root and pause AI indexing after the last removal."""
+        if path in self.active_folders:
+            self.cancelled_folders.add(path)
+        self.pending_folders.discard(path)
+        if (job := self.folder_scans.get(path)) is not None:
+            job.cancel.resume_on_restart = False
+            job.cancel.set()
+        self.monitor.stop()
+        self.configure_monitor()
+        if not roots_remain and not self.ai_paused:
+            self.toggle_ai_indexing()
+
+    def import_folder(
+        self, folder: Path, job_id: str | None = None, *, saved: bool = False
+    ) -> None:
         """Persist and deduplicate a root scan before beginning background discovery."""
         if self.closing or self.maintenance_mode:
             return
-        key = str(folder.expanduser().absolute())
+        register = not saved and job_id is None
+        key = str(folder.expanduser().resolve()) if not saved else str(folder)
         if key in self.active_folders:
             self.pending_folders.add(key)
             return
@@ -905,7 +972,13 @@ class MainWindow(QMainWindow):
         def enqueue(cancel: threading.Event, progress: Callable[[str], None]) -> str:
             """Persist a local scan request before starting expensive filesystem work."""
             ensure_cache(self.cache, adopt_legacy=not self.config.cache_path)
-            return job_id or self.journal.enqueue("scan", key, {})
+            if register:
+                if not Path(key).is_dir():
+                    raise ValueError("Import requires a directory")
+                data = Path(str(self.store.engine.url.database)).resolve().parent
+                if Path(key) in {self.cache.resolve(), data}:
+                    raise ValueError("Choose a photo directory, not pidx's data or cache directory")
+            return job_id or self.journal.enqueue("scan", key, {}, register_folder=register)
 
         task = Job(enqueue)
         task.signals.result.connect(lambda jid: self.start_scan(Path(key), jid))
@@ -927,6 +1000,7 @@ class MainWindow(QMainWindow):
             self.active_folders.discard(key)
             return
         successful = False
+        indexed = 0
 
         def execute(
             cancel: threading.Event, progress: Callable[[str], None]
@@ -943,19 +1017,38 @@ class MainWindow(QMainWindow):
                         f"{value.phase}: {value.completed}/{value.total} checked, {value.errors} errors"
                     )
 
-                return scan(self.store, folder, cache, cancel, report=detail)
+                return scan(self.store, folder, cache, cancel, report=detail, register_folder=False)
 
+            if key not in self.store.folders():
+                self.journal.update(job_id, state="cancelled", message="Library folder was removed")
+                return None
             return self.journal.run(job_id, cancel, operation, progress)
 
         job = Job(execute)
-        job.signals.detail.connect(self.scan_progress)
+
+        def update_progress(detail: ScanProgress) -> None:
+            """Schedule one gallery refresh when this scan has committed new photo records."""
+            nonlocal indexed
+            if not isValid(self.progress) or not isValid(self.import_refresh):
+                return
+            self.scan_progress(detail)
+            if detail.indexed > indexed:
+                indexed = detail.indexed
+                if not self.import_refresh.isActive():
+                    self.import_refresh.start()
+
+        job.signals.detail.connect(update_progress)
         job.signals.error.connect(self.show_error)
 
         def ready(result: tuple[int, int] | None) -> None:
             """Apply a completed worker result only to the current view generation."""
             nonlocal successful
             successful = result is not None and not job.cancel.is_set()
-            if result is not None:
+            if not isValid(self.status):
+                return
+            if result is None:
+                self.status.setText("Scan cancelled")
+            else:
                 self.status.setText(
                     f"Scan {'complete' if successful else 'cancelled'}: {result[0]:,} indexed, {result[1]} errors"
                 )
@@ -965,22 +1058,29 @@ class MainWindow(QMainWindow):
         def finished() -> None:
             """Release completed worker state and update the available controls."""
             self.jobs.discard(job)
+            self.folder_scans.pop(key)
             self.active_folders.discard(key)
+            if not isValid(self.cancel_button):
+                return
             self.cancel_button.setEnabled(bool(self.jobs))
             if not self.closing and not self.maintenance_mode:
                 if key in self.pending_folders:
                     self.pending_folders.discard(key)
-                    self.import_folder(folder)
-                if successful:
+                    self.import_folder(folder, saved=True)
+                if successful and not job.cancel.is_set():
                     self.request_ai_index()
                 if not self.jobs:
+                    self.import_refresh.stop()
                     self.progress.setVisible(False)
                     self.trim_cache()
                     self.configure_monitor()
                 self.library_changed()
+                if self.showing_people:
+                    self.people_view.reload(live=True)
 
         job.signals.finished.connect(finished)
         self.jobs.add(job)
+        self.folder_scans[key] = job
         self.cancel_button.setEnabled(True)
         self.status.setText(f"Queued {folder}…")
         self.scan_pool.start(job)
@@ -1025,14 +1125,28 @@ class MainWindow(QMainWindow):
         self.gallery_focus = self.focusWidget()
         self.gallery_fullscreen = self.isFullScreen()
         viewer = PhotoViewer(
-            [], position, self.store, self.viewer_pool, self.pages, browse=browse, embedded=True
+            [],
+            position,
+            self.store,
+            self.viewer_pool,
+            self.pages,
+            browse=browse,
+            embedded=True,
+            face_service=self.face_service,
         )
         self.viewer = viewer
         viewer.backRequested.connect(self.return_to_gallery)
+        viewer.personNameRequested.connect(self.rename_viewer_person)
+        self.people_view.changed.connect(viewer.refresh_faces)
         self.pages.addWidget(viewer)
         self.pages.setCurrentWidget(viewer)
         viewer.update_fullscreen_button()
         viewer.canvas.setFocus()
+
+    def rename_viewer_person(self, person_id: int, name: str) -> None:
+        """Open the shared person name editor from the active photo viewer."""
+        if self.viewer is not None and not self.closing:
+            self.people_view.prompt_name(person_id, name, self.viewer)
 
     def return_to_gallery(self) -> None:
         """Restore the gallery immediately and retire the viewer after its jobs finish."""
@@ -1040,6 +1154,7 @@ class MainWindow(QMainWindow):
         if viewer is None:
             return
         self.viewer = None
+        self.people_view.changed.disconnect(viewer.refresh_faces)
         viewer.cancel_decode()
         self.pages.setCurrentWidget(self.library_page)
         self.pages.removeWidget(viewer)
@@ -1138,7 +1253,7 @@ class MainWindow(QMainWindow):
         """Queue the local photo folders dropped into the application."""
         for url in event.mimeData().urls():
             if url.isLocalFile() and Path(url.toLocalFile()).is_dir():
-                self.import_folder(Path(url.toLocalFile()))
+                self.add_photo_folder(Path(url.toLocalFile()))
         event.acceptProposedAction()
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
@@ -1147,6 +1262,7 @@ class MainWindow(QMainWindow):
         self.return_to_gallery()
         self.monitor.stop()
         self.cache_timer.stop()
+        self.import_refresh.stop()
         for view in self.extra_views.values():
             view.shutdown()
         self.cancel_jobs(resume=True)

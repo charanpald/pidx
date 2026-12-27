@@ -171,7 +171,11 @@ class CollectionsView(QWidget):
                 ("Remove selected membership", self.remove_membership),
             ]
         if mode == "Trash":
-            operations = [("Restore selected photos", self.restore)]
+            operations = [
+                ("Restore selected photos", self.restore),
+                ("Restore all photos…", self.restore_all),
+                ("Empty Trash…", self.empty_trash),
+            ]
         if mode == "Duplicates":
             operations = [("Find similar images", self.find_similar), ("Compare two", self.compare)]
         for text, callback in operations:
@@ -192,7 +196,7 @@ class CollectionsView(QWidget):
         controls.addStretch()
         layout.addLayout(controls)
         self.status = QLabel(
-            "Original files are never deleted. Trash is a recoverable catalog operation."
+            "Restore photos or empty Trash. Original files stay where they are."
             if mode == "Trash"
             else "Select a group to browse. Similarity is a review suggestion, not proof of duplication."
         )
@@ -401,10 +405,43 @@ class CollectionsView(QWidget):
             self.edit(lambda: self.library.trash(self.model.resolve_selection(snapshot)))
 
     def restore(self) -> None:
-        """Confirm and stage a verified backup or restore selected catalog Trash entries."""
+        """Restore the selected catalog Trash entries."""
         snapshot = self.selected()
         if snapshot[0]:
             self.edit(lambda: self.library.trash(self.model.resolve_selection(snapshot), False))
+
+    def restore_all(self) -> None:
+        """Confirm a catalog-wide Trash restore and run it without blocking the GUI."""
+        if self.jobs or self.closing or not self.model.total:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Restore all photos?",
+                "Restore every photo in catalog Trash? Original files stay where they are.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            == QMessageBox.StandardButton.Yes
+        ):
+            self.edit(self.library.restore_all)
+
+    def empty_trash(self) -> None:
+        """Confirm permanent removal from the Trash view and commit it in a worker."""
+        if self.jobs or self.closing or not self.model.total:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Empty Catalog Trash?",
+                "Photos will disappear from Trash and can no longer be restored in pidx. "
+                "Original files stay where they are.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            == QMessageBox.StandardButton.Yes
+        ):
+            self.edit(self.library.empty_trash)
 
     def find_similar(self) -> None:
         """Run a cancellable perceptual scan and retain the previous published generation on failure."""

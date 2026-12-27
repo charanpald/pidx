@@ -24,7 +24,8 @@ albums, Trash, rotation and duplicate review never rewrite, rename or delete the
 - **Trash** is a recoverable catalog filter. Select photos and choose **Restore selected photos**.
   Missing originals remain listed in Trash; restoring their records does not recreate missing files.
   A rescan never automatically undoes Trash. Favorites, ratings, tags, albums and identity corrections
-  are retained. There is no permanent deletion or filesystem trash action.
+  are retained. **Empty Trash…** permanently removes all entries from the Trash view after
+  confirmation. pidx retains originals and catalog edits, and rescans keep emptied entries hidden.
 
 ## Duplicate review
 

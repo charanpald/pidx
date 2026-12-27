@@ -381,7 +381,7 @@ def test_queued_scan_recovered_and_changes_monitored(
     cfg = AppConfig(debounce_ms=100)
     save_app_config(store, cfg)
     journal = JobJournal(store)
-    jid = journal.enqueue("scan", str(root), {})
+    jid = journal.enqueue("scan", str(root), {}, register_folder=True)
     journal.update(jid, state="running")
     errors = []
 
@@ -526,3 +526,103 @@ def test_failed_thumbnail_icons_stay_bounded(
 
     # Cleanup
     pool.waitForDone()
+
+
+def test_restore_all_after_readding_trashed_folder(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep Trash status on rescan and recover a cleared library through the Trash view."""
+    # Arrange
+    root, cache = tmp_path / "photos", tmp_path / "cache"
+    dataset(root, 3)
+    store = Store(tmp_path / "library.sqlite")
+    scan(store, root, cache, threading.Event())
+    photo_id = store.page()[0].id
+    library = LibraryService(store)
+    library.favorite([photo_id])
+    library.trash_all()
+    window = MainWindow(store, cache, AppConfig(monitoring=False))
+    qtbot.addWidget(window)
+    window.show()
+    names = [window.sidebar.item(row).text() for row in range(window.sidebar.count())]
+    trash = window.collections["Trash"]
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+
+    try:
+        # Act
+        window.add_photo_folder(root)
+        qtbot.waitUntil(lambda: "Scan complete" in window.status.text())
+        window.sidebar.setCurrentRow(names.index("Trash"))
+        qtbot.waitUntil(lambda: not trash.jobs and trash.model.total == 3)
+
+        # Assert
+        assert store.count() == 0
+
+        # Act
+        trash.buttons[1].click()
+        qtbot.waitUntil(lambda: not trash.jobs and trash.model.total == 0)
+        window.sidebar.setCurrentRow(names.index("All Photos"))
+        qtbot.waitUntil(lambda: window.model.total == 3 and not window.model.fetching)
+
+        # Assert
+        assert [photo.id for photo in store.page(favorites=True)] == [photo_id]
+        assert len(list(root.glob("*.jpg"))) == 3
+    finally:
+        # Cleanup
+        window.close()
+        qtbot.waitUntil(lambda: not window.isVisible())
+
+
+def test_empty_catalog_trash_keeps_originals_and_edits(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancel or confirm emptying Trash and keep retired entries hidden after rescanning."""
+    # Arrange
+    root, cache = tmp_path / "photos", tmp_path / "cache"
+    dataset(root, 3)
+    store = Store(tmp_path / "library.sqlite")
+    scan(store, root, cache, threading.Event())
+    retired, visible, other = store.page()
+    library = LibraryService(store)
+    library.rating([retired.id], 4)
+    library.trash([retired.id, other.id])
+    Path(other.path).unlink()
+    scan(store, root, cache, threading.Event())
+    window = MainWindow(store, cache, AppConfig(monitoring=False))
+    qtbot.addWidget(window)
+    window.show()
+    names = [window.sidebar.item(row).text() for row in range(window.sidebar.count())]
+    trash = window.collections["Trash"]
+    empty_button = next(button for button in trash.buttons if button.text() == "Empty Trash…")
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
+
+    try:
+        # Act
+        window.sidebar.setCurrentRow(names.index("Trash"))
+        qtbot.waitUntil(lambda: empty_button.isEnabled() and trash.model.total == 2)
+        empty_button.click()
+
+        # Assert
+        assert store.count(filters=SearchFilters(in_trash=True)) == 2
+
+        # Arrange
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+
+        # Act
+        empty_button.click()
+        qtbot.waitUntil(lambda: not trash.jobs and trash.model.total == 0)
+        library.restore_all()
+        library.trash([retired.id], False)
+        scan(store, root, cache, threading.Event())
+
+        # Assert
+        assert store.count(filters=SearchFilters(in_trash=True)) == 0
+        assert [photo.id for photo in store.page()] == [visible.id]
+        assert Path(retired.path).is_file()
+        with store.session() as session:
+            record = session.get(Photo, retired.id)
+            assert record is not None and record.rating == 4
+    finally:
+        # Cleanup
+        window.close()
+        qtbot.waitUntil(lambda: not window.isVisible())

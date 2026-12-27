@@ -42,6 +42,7 @@ from focal.ui.accessibility import label_controls
 class SettingsDialog(QDialog):
     """Manage worker limits, library watches, caches, backups, and local job retries."""
 
+    folderRemoved = Signal(str, bool)
     faceSettingsRequested = Signal()
     semanticSettingsRequested = Signal()
 
@@ -357,7 +358,13 @@ class SettingsDialog(QDialog):
                 self.folders.takeItem(self.folders.row(item))
                 return
             job = Job(lambda cancel, progress: LibraryService(self.store).remove_folder(path))
-            job.signals.result.connect(lambda _: self.folders.takeItem(self.folders.row(item)))
+
+            def removed(roots_remain: bool) -> None:
+                """Remove the displayed root and notify the scan coordinator after commit."""
+                self.folders.takeItem(self.folders.row(item))
+                self.folderRemoved.emit(path, roots_remain)
+
+            job.signals.result.connect(removed)
             self.track(job)
 
     def clear_photos(self) -> None:

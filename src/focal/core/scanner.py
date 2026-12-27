@@ -145,10 +145,13 @@ def scan(
     cancel: threading.Event,
     progress: Callable[[str], None] = lambda _: None,
     report: Callable[[ScanProgress], None] = lambda _: None,
+    *,
+    register_folder: bool = True,
 ) -> tuple[int, int]:
     """Discover and index a photo root incrementally without changing original files.
 
     Return ``(indexed, errors)`` and include unchanged/error files in reported progress.
+    Set register_folder to false when the caller has already saved the root.
     Cancellation retains completed records and skips missing-file reconciliation. Only an
     unambiguous checksum-matched move within this root reuses a prior photo identity.
     """
@@ -160,8 +163,9 @@ def scan(
     if root == cache or root == data:
         raise ValueError("Choose a photo directory, not pidx's data or cache directory")
     ensure_cache(cache)
-    with store.session.begin() as session:
-        session.merge(Folder(path=str(root)))
+    if register_folder:
+        with store.session.begin() as session:
+            session.merge(Folder(path=str(root)))
     processed = errors = 0
     complete = True
 
@@ -206,6 +210,7 @@ def scan(
                         last_report = monotonic()
             connection.commit()
             report(ScanProgress("Indexing", total=discovered))
+            reported_indexed = 0
             for completed, (filename, version, thumbnail, size, mtime_ns, missing) in enumerate(
                 _discovered_paths(connection), 1
             ):
@@ -229,6 +234,8 @@ def scan(
                                 photo.missing = False
                     if not unchanged:
                         values = inspect_image(path, cache)
+                        if cancel.is_set():
+                            return processed, errors
                         # Preserve identity and organization for an unambiguous move within this root.
                         move_rows = list(
                             connection.exec_driver_sql(
@@ -259,13 +266,18 @@ def scan(
                 except (OSError, ValueError, Image.DecompressionBombError):
                     errors += 1
                     log.exception("Cannot index %s", path)
-                if monotonic() - last_report >= 0.1 or completed == discovered:
+                if (
+                    (processed > 0 and reported_indexed == 0)
+                    or monotonic() - last_report >= 0.1
+                    or completed == discovered
+                ):
                     report(
                         ScanProgress(
                             "Indexing", completed, discovered, processed, errors, path.name
                         )
                     )
                     last_report = monotonic()
+                    reported_indexed = processed
             if complete and not cancel.is_set():
                 connection.exec_driver_sql(
                     "UPDATE photos SET missing=1 WHERE folder=? AND path NOT IN (SELECT path FROM seen)",

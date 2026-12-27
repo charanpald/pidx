@@ -50,12 +50,22 @@ def visible_faces() -> tuple[ColumnElement[bool], ...]:
 
 @dataclass(frozen=True)
 class PersonCard:
-    """Present an identity and its matching photo or face count."""
+    """Present an identity, its matching count, and the path to a representative crop."""
 
     id: int
     name: str
     count: int
     hidden: bool = False
+    example: str | None = None
+
+
+@dataclass(frozen=True)
+class PersonNameMatch:
+    """Identify an existing named group for a user-confirmed merge."""
+
+    id: int
+    name: str
+    hidden: bool
 
 
 @dataclass(frozen=True)
@@ -89,7 +99,11 @@ class FaceService:
         *,
         by_face_count: bool = False,
     ) -> list[PersonCard]:
-        """Page identities by non-ignored faces or distinct matching photos, highest first."""
+        """Page identities by non-ignored faces or distinct photos, with one example per group.
+
+        Prefer current, non-ignored crops with the highest detection score, breaking ties
+        by face size in the original and then detection ID. Ignored crops are available in review.
+        """
         counted = Face.id if by_face_count else Face.photo_id.distinct()
         match_count = func.count(counted).filter(Face.ignored.is_(False), *visible_faces())
         statement = (
@@ -111,9 +125,49 @@ class FaceService:
                 *visible_faces(), Face.person_id.in_(supported_people(self.store.minimum_faces()))
             )
         with self.store.session() as session:
+            rows = list(session.execute(statement))
+            if not rows:
+                return []
+            ranked = (
+                select(
+                    Face.person_id,
+                    Face.thumbnail,
+                    func.row_number()
+                    .over(
+                        partition_by=Face.person_id,
+                        order_by=(
+                            Face.ignored,
+                            Face.score.desc(),
+                            (
+                                (Face.x2 - Face.x1)
+                                * (Face.y2 - Face.y1)
+                                * Photo.width
+                                * Photo.height
+                            ).desc(),
+                            Face.id,
+                        ),
+                    )
+                    .label("rank"),
+                )
+                .join(Photo, Photo.id == Face.photo_id)
+                .where(
+                    Face.person_id.in_([row[0] for row in rows]),
+                    Face.thumbnail != "",
+                    *visible_faces(),
+                )
+            )
+            if not include_ignored:
+                ranked = ranked.where(Face.ignored.is_(False))
+            examples = ranked.subquery()
+            crops = {
+                pid: crop
+                for pid, crop in session.execute(
+                    select(examples.c.person_id, examples.c.thumbnail).where(examples.c.rank == 1)
+                )
+            }
             return [
-                PersonCard(pid, name or f"Person {pid}", count, hidden)
-                for pid, name, count, hidden in session.execute(statement)
+                PersonCard(pid, name or f"Person {pid}", count, hidden, crops.get(pid))
+                for pid, name, count, hidden in rows
             ]
 
     def faces(
@@ -121,12 +175,12 @@ class FaceService:
         person_id: int | None = None,
         photo_id: int | None = None,
         offset: int = 0,
-        limit: int = 100,
+        limit: int | None = 100,
         include_ignored: bool = False,
         *,
         newest_first: bool = False,
     ) -> list[FaceCard]:
-        """Page current detections in ID or capture order, with optional hidden-group review."""
+        """Read current detections in ID or capture order, with optional pagination and hidden-group review."""
         supported = Face.person_id.in_(supported_people(self.store.minimum_faces()))
         statement = (
             select(Face, Person.name, supported)
@@ -159,8 +213,11 @@ class FaceService:
                 for face, name, is_supported in session.execute(statement)
             ]
 
-    def rename(self, person_id: int, name: str) -> None:
-        """Persist an explicit identity name so derived support suppression cannot hide it."""
+    def rename(self, person_id: int, name: str) -> list[PersonNameMatch]:
+        """Name a group and lock its faces, or return conflicts for confirmation without editing.
+
+        Compare saved names case-insensitively across all unmerged groups, including hidden ones.
+        """
         name = name.strip()
         if not name or len(name) > 200:
             raise ValueError("Enter a name of 1–200 characters")
@@ -168,9 +225,23 @@ class FaceService:
             person = session.get(Person, person_id)
             if person is None or person.merged_into is not None:
                 raise ValueError("Person no longer exists")
+            key = name.casefold()
+            candidates = session.execute(
+                select(Person.id, Person.name, Person.hidden)
+                .where(Person.id != person_id, Person.merged_into.is_(None), Person.name != "")
+                .order_by(Person.id)
+            )
+            matches = [
+                PersonNameMatch(pid, saved_name, hidden)
+                for pid, saved_name, hidden in candidates
+                if saved_name.strip().casefold() == key
+            ]
+            if matches:
+                return matches
             person.name = name
             # Naming a group confirms its existing membership, not later suggestions.
             session.execute(update(Face).where(Face.person_id == person_id).values(locked=True))
+            return []
 
     def set_person_hidden(self, person_id: int, hidden: bool) -> None:
         """Set reversible person-level visibility without changing face corrections."""

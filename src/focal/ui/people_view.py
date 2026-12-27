@@ -31,12 +31,13 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QSplitter,
     QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
 
-from focal.ai.faces import FaceCard, FaceService, PersonCard
+from focal.ai.faces import FaceCard, FaceService, PersonCard, PersonNameMatch
 from focal.ai.model_catalog import ModelManager
 from focal.ai.models import (
     FaceConfig,
@@ -49,6 +50,7 @@ from focal.ai.models import (
 from focal.core.job_journal import JobJournal
 from focal.core.jobs import Job
 from focal.ui.face_settings import FaceSettings
+from focal.ui.icons import ui_icon
 
 LIMIT = 100
 PERSON_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -56,7 +58,7 @@ FACE_PHOTO_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class PersonNameDelegate(QStyledItemDelegate):
-    """Edit the name in its list row and leave the face count as display-only text."""
+    """Edit the name on its gallery card and leave the face count as display-only text."""
 
     renamed = Signal(int, str)
 
@@ -150,10 +152,20 @@ class PeopleView(QWidget):
         self.status = QLabel("Loading face settings…")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        body = QHBoxLayout()
-        left = QVBoxLayout()
+        body = QSplitter(Qt.Orientation.Vertical)
+        body.setChildrenCollapsible(False)
+        gallery = QWidget()
+        gallery_layout = QVBoxLayout(gallery)
+        gallery_layout.setContentsMargins(0, 0, 0, 0)
         self.people = QListWidget()
-        self.people.setAccessibleName("People by face count")
+        self.people.setAccessibleName("People gallery, sorted by face count")
+        self.people.setViewMode(QListWidget.ViewMode.IconMode)
+        self.people.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.people.setMovement(QListWidget.Movement.Static)
+        self.people.setWrapping(True)
+        self.people.setWordWrap(True)
+        self.people.setIconSize(QSize(104, 104))
+        self.people.setGridSize(QSize(152, 152))
         self.people.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         delegate = PersonNameDelegate(self.people)
         delegate.renamed.connect(self.save_name)
@@ -162,7 +174,7 @@ class PeopleView(QWidget):
         rename_shortcut = QShortcut(QKeySequence("F2"), self.people, self.rename)
         rename_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         self.people.currentRowChanged.connect(self.select_person)
-        left.addWidget(self.people)
+        gallery_layout.addWidget(self.people)
         paging = QHBoxLayout()
         self.prev = QPushButton("Previous people")
         self.prev.clicked.connect(lambda: self.page_people(-1))
@@ -170,9 +182,11 @@ class PeopleView(QWidget):
         self.next.clicked.connect(lambda: self.page_people(1))
         paging.addWidget(self.prev)
         paging.addWidget(self.next)
-        left.addLayout(paging)
-        body.addLayout(left, 1)
-        right = QVBoxLayout()
+        gallery_layout.addLayout(paging)
+        body.addWidget(gallery)
+        review = QWidget()
+        right = QVBoxLayout(review)
+        right.setContentsMargins(0, 0, 0, 0)
         self.heading = QLabel("Select a person to review face matches")
         right.addWidget(self.heading)
         self.faces = QListWidget()
@@ -195,8 +209,10 @@ class PeopleView(QWidget):
         self.ignored.toggled.connect(lambda _: self.reload_faces())
         face_paging.addWidget(self.ignored)
         right.addLayout(face_paging)
-        body.addLayout(right, 2)
-        layout.addLayout(body, 1)
+        body.addWidget(review)
+        body.setStretchFactor(0, 3)
+        body.setStretchFactor(1, 2)
+        layout.addWidget(body, 1)
         actions = QHBoxLayout()
         self.person_actions: list[QPushButton] = []
         self.face_actions: list[QPushButton] = []
@@ -455,18 +471,24 @@ class PeopleView(QWidget):
         generation, offset = self.generation, self.offset
         include_ignored = self.show_ignored_groups.isChecked()
 
-        def read(cancel: threading.Event, progress: Callable[[str], None]) -> list[PersonCard]:
-            """Read identities and face counts off the GUI thread."""
-            return self.service.people(
+        def read(
+            cancel: threading.Event, progress: Callable[[str], None]
+        ) -> tuple[list[PersonCard], list[QImage]]:
+            """Read one page of identities and decode their private example crops in the worker."""
+            cards = self.service.people(
                 offset, LIMIT + 1, include_ignored=include_ignored, by_face_count=True
             )
+            return cards, [
+                QImage(card.example) if card.example else QImage() for card in cards[:LIMIT]
+            ]
 
         job = Job(read)
 
-        def ready(cards: list[PersonCard]) -> None:
+        def ready(result: tuple[list[PersonCard], list[QImage]]) -> None:
             """Apply a completed worker result only to the current view generation."""
             if generation != self.generation:
                 return
+            cards, images = result
             self.next.setEnabled(len(cards) > LIMIT)
             self.prev.setEnabled(offset > 0)
             if live and self.people_records == cards[:LIMIT]:
@@ -475,9 +497,11 @@ class PeopleView(QWidget):
             self.people_records = cards[:LIMIT]
             with QSignalBlocker(self.people):
                 self.people.clear()
-                for card in self.people_records:
+                fallback = ui_icon("people", self.palette())
+                for card, image in zip(self.people_records, images, strict=True):
                     suffix = " · Hidden" if card.hidden else ""
-                    item = QListWidgetItem(f"{card.name} ({card.count:,}){suffix}")
+                    icon = fallback if image.isNull() else QIcon(QPixmap.fromImage(image))
+                    item = QListWidgetItem(icon, f"{card.name} ({card.count:,}){suffix}")
                     item.setToolTip(f"Person ID {card.id} · Click or press F2 to rename")
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
                     item.setData(Qt.ItemDataRole.UserRole, card.id)
@@ -620,16 +644,71 @@ class PeopleView(QWidget):
         if item is not None and not self.mutations and self.running is None:
             self.people.editItem(item)
 
-    def save_name(self, person_id: int, name: str) -> None:
-        """Persist an inline rename through the serialized identity correction worker."""
-        self.edit(lambda: self.service.rename(person_id, name))
+    def prompt_name(self, person_id: int, name: str, parent: QWidget) -> None:
+        """Prompt from the photo viewer and use the same serialized rename as People."""
+        if self.mutations or self.running is not None:
+            QMessageBox.information(
+                parent, "Change person name", "Wait for face work to finish, then try again."
+            )
+            return
+        value, accepted = QInputDialog.getText(
+            parent, "Change person name", "Name for this person across all photos:", text=name
+        )
+        if accepted and value.strip() and value.strip() != name:
+            self.save_name(person_id, value, dialog_parent=parent)
+
+    def save_name(self, person_id: int, name: str, *, dialog_parent: QWidget | None = None) -> None:
+        """Save a unique name or ask before merging into an existing named group."""
+        if self.mutations or self.running is not None:
+            return
+        job = Job(lambda cancel, progress: self.service.rename(person_id, name))
+
+        def ready(matches: list[PersonNameMatch]) -> None:
+            """Refresh after a rename or confirm a merge while identity edits are disabled."""
+            if job.cancel.is_set():
+                return
+            if not matches:
+                self.reload()
+                self.changed.emit()
+                return
+            target = matches[0]
+            if len(matches) > 1:
+                choices = {
+                    f"{match.name} (person ID {match.id}{', hidden' if match.hidden else ''})": match
+                    for match in matches
+                }
+                choice, accepted = QInputDialog.getItem(
+                    dialog_parent or self,
+                    "Matching people",
+                    "Choose the group to merge into:",
+                    list(choices),
+                    editable=False,
+                )
+                if not accepted:
+                    return
+                target = choices[choice]
+            label = f"{target.name} (person ID {target.id}{', hidden' if target.hidden else ''})"
+            if (
+                QMessageBox.question(
+                    dialog_parent or self,
+                    "Merge people?",
+                    f"Merge the group you are naming into {label}?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                == QMessageBox.StandardButton.Yes
+            ):
+                self.edit(lambda: self.service.merge(person_id, target.id))
+
+        job.signals.result.connect(ready)
+        self.submit(job, mutation=True)
 
     def target(self, title: str) -> int | None:
         """Choose an existing identity as the destination of a manual correction."""
         value, accepted = QInputDialog.getInt(
             self,
             title,
-            "Target person ID (hover over a name in the People list):",
+            "Target person ID (hover over a card in the People gallery):",
             1,
             1,
             2147483647,

@@ -628,3 +628,27 @@ def test_capture_context_ranks_only_eligible_face_matches(
 
     # Assert
     assert grouped == (near_id if expect_near else distant_id)
+
+
+def test_people_examples_prefer_highest_scoring_current_face(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """Select a representative per group and replace it when its detection is ignored."""
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    person = service.people()[0]
+    first, second = service.faces(person_id=person.id)
+    with store.session.begin() as session:
+        low_score = session.get_one(Face, first.id)
+        low_score.score = 0.5
+
+    # Act
+    people = service.people()
+    service.ignore([second.id])
+    reviewed = service.people(include_ignored=True)
+
+    # Assert
+    assert people[0].example == second.thumbnail
+    assert next(card for card in reviewed if card.id == person.id).example == first.thumbnail

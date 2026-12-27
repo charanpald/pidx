@@ -60,10 +60,16 @@ class Photo(Base):
     favorite: Mapped[bool] = mapped_column(Boolean, default=False)
     missing: Mapped[bool] = mapped_column(Boolean, default=False)
     trashed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    trash_emptied: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     rating: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     metadata_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+
+def recoverable_trash() -> ColumnElement[bool]:
+    """Match photos that are still available to restore from catalog Trash."""
+    return Photo.trashed.is_(True) & Photo.trash_emptied.is_(False)
 
 
 def visible_photo() -> ColumnElement[bool]:
@@ -406,7 +412,7 @@ class Store:
     ) -> Select[Any]:
         """Compose visibility and structured metadata constraints onto a typed SQL query."""
         if filters is not None and filters.in_trash:
-            statement = statement.where(Photo.trashed.is_(True))
+            statement = statement.where(recoverable_trash())
         else:
             statement = statement.where(visible_photo())
         if filters is None:

@@ -8,7 +8,15 @@ from dataclasses import dataclass
 from sqlalchemy import case, delete, func, select, update
 
 from focal.core.search import SearchFilters
-from focal.database.store import Album, AlbumMember, Folder, Photo, Store
+from focal.database.store import (
+    Album,
+    AlbumMember,
+    BackgroundJob,
+    Folder,
+    Photo,
+    Store,
+    recoverable_trash,
+)
 from focal.services.tags import valid_name
 
 
@@ -145,7 +153,11 @@ class LibraryService:
         """Move selected records into recoverable catalog Trash without deleting files."""
         with self.store.session.begin() as session:
             for ids in batches(list(set(photo_ids))):
-                session.execute(update(Photo).where(Photo.id.in_(ids)).values(trashed=trashed))
+                session.execute(
+                    update(Photo)
+                    .where(Photo.id.in_(ids), Photo.trash_emptied.is_(False))
+                    .values(trashed=trashed)
+                )
 
     def trash_all(self) -> int:
         """Move every untrashed record, including missing photos, to Trash in one transaction."""
@@ -154,6 +166,16 @@ class LibraryService:
                 update(Photo).where(Photo.trashed.is_(False)).values(trashed=True)
             )
             return result.rowcount
+
+    def restore_all(self) -> None:
+        """Restore every trashed catalog record while preserving its edits and missing status."""
+        with self.store.session.begin() as session:
+            session.execute(update(Photo).where(recoverable_trash()).values(trashed=False))
+
+    def empty_trash(self) -> None:
+        """Retire recoverable Trash entries while retaining originals and catalog edits."""
+        with self.store.session.begin() as session:
+            session.execute(update(Photo).where(recoverable_trash()).values(trash_emptied=True))
 
     def favorite(self, photo_ids: list[int]) -> None:
         """Toggle the catalog favorite state without changing original metadata."""
@@ -171,8 +193,17 @@ class LibraryService:
             for ids in batches(list(set(photo_ids))):
                 session.execute(update(Photo).where(Photo.id.in_(ids)).values(rating=value))
 
-    def remove_folder(self, path: str) -> None:
-        # Stop monitoring, retaining all indexed catalog organization and originals.
-        """Stop future monitoring of a saved root while retaining catalog records and originals."""
+    def remove_folder(self, path: str) -> bool:
+        """Remove a watched root and return whether any saved roots remain."""
         with self.store.session.begin() as session:
             session.execute(delete(Folder).where(Folder.path == path))
+            session.execute(
+                update(BackgroundJob)
+                .where(
+                    BackgroundJob.kind == "scan",
+                    BackgroundJob.key == path,
+                    BackgroundJob.state == "queued",
+                )
+                .values(state="cancelled", message="Library folder was removed")
+            )
+            return session.scalar(select(Folder.path).limit(1)) is not None

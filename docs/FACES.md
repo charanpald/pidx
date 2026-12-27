@@ -108,8 +108,11 @@ group visible. Automatic suppression does not delete detections or modify origin
 
 ## Review and correct people
 
-People and face thumbnails are paginated in groups of 100. The People sidebar lists the most faces first and displays the number of current, non-ignored
-detections per person. Face thumbnails appear in descending photo capture-date order. Hover over a name to see its ID.
+The People gallery shows one representative crop per group, with the largest groups first.
+It prefers the highest-scoring current detection, using face size to break ties. Each card shows
+the number of current, non-ignored faces. Hover over a card to see its person ID. The gallery
+and selected person's face matches page through up to 100 items at a time. Matches appear
+below the gallery in descending photo capture-date order.
 Select a person and choose **Hide person** to remove them from People and person-photo filters.
 To reverse it, enable **Show ignored groups**, select the hidden person, and choose **Restore person**.
 Hiding keeps the person's name, face assignments and corrections. New matches can continue to be
@@ -118,9 +121,14 @@ assigned to the hidden person.
 Select one or more face thumbnails to use the correction controls. Double-click a face thumbnail to
 open its full photo.
 
-- Click a name or focus it and press **F2** to edit it in the list. Press **Enter** to save or
+- Click a face card or focus it and press **F2** to edit its name. Press **Enter** to save or
   **Escape** to cancel. Renaming confirms the group’s existing detections. Future automatic matches
-  remain suggestions until reviewed.
+  remain suggestions until reviewed. If the name matches an existing group regardless of
+  capitalization, pidx asks before merging into that group. If several groups match, choose
+  the destination first. Cancel leaves both groups as they were.
+- In the photo viewer, hover over a face to see its outline and saved group name. Right-click the face
+  and choose **Change person name…** to rename the group across the library. The same merge confirmation applies.
+  The viewer reports when the photo has no face labels available.
 - **Confirm** locks selected matches to their current person.
 - **Split / reject** moves selected faces to a new anonymous person, locks them, and records a negative
   match against their former person.

@@ -11,8 +11,9 @@ from datetime import datetime
 from typing import Any, TypeVar
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.sqlite import insert
 
-from focal.database.store import BackgroundJob, Store
+from focal.database.store import BackgroundJob, Folder, Store
 
 ResultT = TypeVar("ResultT")
 
@@ -26,15 +27,18 @@ class JobJournal:
         """Bind durable local-work state to the injected catalog session factory."""
         self.store = store
 
-    def enqueue(self, kind: str, key: str, payload: dict) -> str:
+    def enqueue(self, kind: str, key: str, payload: dict, *, register_folder: bool = False) -> str:
         """Create or reuse an active local job identified by kind and key.
 
+        An explicit scan import can save its root in the same transaction.
         Return its durable ID before expensive work starts. Reject download requests: model
         installations must never be automatically resumed by the local-work journal.
         """
         if kind not in LOCAL_KINDS:
             raise ValueError("Only local indexing jobs can be persisted")
         with self.store.session.begin() as session:
+            if register_folder and kind == "scan":
+                session.execute(insert(Folder).values(path=key).on_conflict_do_nothing())
             existing = session.scalar(
                 select(BackgroundJob).where(
                     BackgroundJob.kind == kind,

@@ -28,12 +28,31 @@ QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
 .venv/bin/python packaging/check_conventions.py
 ```
 
-Use Python 3.12+, annotate every function signature, and keep modules cohesive. Add migrations when schema changes.
+Use Python 3.12+. Add migrations when schema changes.
 Test meaningful changes with synthetic data; tests must not require models or downloads.
 Never claim a check passed unless executed. Do not add empty callbacks or pretend AI works.
 Disabled features must be labeled and PLAN.md kept accurate. No telemetry, uploads, network
 listeners, model downloads or photo deletion without explicit user initiation. Future face
 providers must document weight licenses and preserve user corrections across reprocessing.
+
+## Code readability
+
+- Use names that describe the domain and distinguish states that matter. Prefer `photo_id`,
+  `catalog_revision`, and `minimum_face_count` over generic names like `value` or `result` when
+  the meaning would otherwise be unclear. Include units in names when they affect how a value is used.
+- Keep the main path in execution order. Use guard clauses for invalid inputs and early exits when
+  they reduce nesting. Name intermediate results when they explain a condition or transformation.
+  Make the order of validation, writes, and publication easy to follow.
+- Keep related work together and use the existing widget, worker, service, and database boundaries.
+  Reuse the implementation that owns a shared rule. Extract a helper when naming the operation makes
+  the caller easier to read or when it removes genuine duplication. Keep short, single-use logic inline
+  when a helper would force the reader to jump between definitions to follow the operation.
+- Make side effects clear at the call site. When a change crosses a thread, transaction, or filesystem
+  boundary, make it easy to see where work runs, when state becomes visible, and what cancellation or
+  failure leaves behind. Explain constraints and decisions in comments where the code cannot convey them.
+- Keep readability changes close to the behavior being changed. Before finishing, read the diff from
+  the feature's entry point through its result and check that names, branches, and side effects tell a
+  consistent story. Check that existing callers and stored data still work as expected.
 
 ## Face recognition invariants
 
@@ -99,12 +118,9 @@ real image decoding/inference; document native-memory and host-compatibility lim
 
 ## Documentation, typing, and test structure
 
-Every public function and method must have a meaningful docstring and type annotations for
-all parameters and the return value, with `self` and `cls` exempt. When changing a public API,
-keep its docstring and annotations aligned with its behavior and signature.
-
 These requirements apply to every maintained Python file in `src/`, `tests/`, and `packaging/`,
 including private functions, nested callbacks, test fixtures, test doubles, and build scripts.
+Update docstrings and annotations when behavior or signatures change.
 
 - Every module, package, class, function, method, constructor, and named callback must have a
   meaningful docstring. Describe its purpose and observable behavior; document non-obvious return

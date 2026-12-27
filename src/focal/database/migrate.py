@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine
 
 from focal.database.store import Base
 
-REVISION = "0007_hidden_people"
+REVISION = "0008_empty_trash"
 
 
 def upgrade_database(engine: Engine) -> None:
@@ -27,6 +27,7 @@ def upgrade_database(engine: Engine) -> None:
             "0004_semantic",
             "0005_library",
             "0006_browse",
+            "0007_hidden_people",
         ):
             raise RuntimeError(f"Unsupported database revision: {revision}")
         operations = Operations(context)
@@ -58,6 +59,7 @@ def upgrade_database(engine: Engine) -> None:
         columns = {column["name"] for column in inspect(connection).get_columns("photos")}
         for new_column in (
             Column("trashed", Boolean, nullable=False, server_default="0"),
+            Column("trash_emptied", Boolean, nullable=False, server_default="0"),
             Column("rating", Integer, nullable=False, server_default="0"),
             Column("latitude", Float, nullable=True),
             Column("longitude", Float, nullable=True),

@@ -13,11 +13,13 @@ from PySide6.QtCore import QThreadPool
 from pytestqt.qtbot import QtBot
 from test_core import dataset
 
+from focal.core import scanner
 from focal.core.scanner import scan
 from focal.core.settings import AppConfig
 from focal.database.store import Store
 from focal.ui.main_window import MainWindow
 from focal.ui.photo_viewer import PhotoViewer
+from focal.ui.settings_view import SettingsDialog
 
 
 def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
@@ -105,7 +107,7 @@ def test_viewer_fullscreen_controls(qtbot: QtBot, tmp_path: Path) -> None:
     qtbot.keyClick(window.grid, QtCore.Qt.Key.Key_Return)
     viewer = window.viewer
     assert viewer is not None
-    qtbot.waitUntil(lambda: viewer.current is not None)
+    qtbot.waitUntil(lambda: viewer.face_status is not None and viewer.face_status.isVisible())
     viewer.fullscreen_button.click()
     qtbot.waitUntil(lambda: window.isFullScreen() and window.size() == screen_size)
 
@@ -240,6 +242,181 @@ def test_worker_error_and_prestart_cancellation(qtbot: QtBot) -> None:
 
     # Cleanup
     pool.waitForDone()
+
+
+def test_import_refreshes_sidebar_views_before_scan_finishes(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show committed photos in the active sidebar view while later files are still indexing."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 3)
+    reached = [threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event()]
+    inspect_image = scanner.inspect_image
+
+    def inspect_with_pauses(path: Path, cache: Path) -> dict[str, object]:
+        """Pause the second and third decodes and give every photo a local GPS position."""
+        if path.name in ("image-1.jpg", "image-2.jpg"):
+            index = int(path.stem[-1]) - 1
+            reached[index].set()
+            if not release[index].wait(10):
+                raise TimeoutError("Test did not release the scanner")
+        values = inspect_image(path, cache)
+        values.update(latitude=51.50853, longitude=-0.12574)
+        return values
+
+    monkeypatch.setattr(scanner, "inspect_image", inspect_with_pauses)
+    window = MainWindow(
+        Store(tmp_path / "catalog.sqlite"), tmp_path / "cache", AppConfig(monitoring=False)
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.import_refresh.setInterval(150)
+    names = [window.sidebar.item(row).text() for row in range(window.sidebar.count())]
+    window.sidebar.setCurrentRow(names.index("Recently Added"))
+
+    try:
+        # Act
+        window.import_folder(root)
+        qtbot.waitUntil(reached[0].is_set)
+        qtbot.waitUntil(lambda: window.model.total == 1)
+
+        # Assert
+        assert window.jobs and window.progress.isVisible()
+        assert window.gallery_title.text() == "Recently Added"
+
+        # Act
+        window.sidebar.setCurrentRow(names.index("Places"))
+        qtbot.waitUntil(lambda: window.places_view.model.total == 1)
+        release[0].set()
+        qtbot.waitUntil(reached[1].is_set)
+        locations = window.places_view.locations
+        qtbot.waitUntil(
+            lambda: (
+                (item := locations.topLevelItem(0)) is not None
+                and item.text(0) == "All geotagged photos (2)"
+                and window.places_view.model.total == 2
+            )
+        )
+
+        # Assert
+        assert window.jobs and window.extra_section == "Places"
+
+        # Act
+        release[1].set()
+        qtbot.waitUntil(lambda: not window.jobs and window.places_view.model.total == 3)
+
+        # Assert
+        assert not window.import_refresh.isActive()
+    finally:
+        # Cleanup
+        for event in release:
+            event.set()
+        window.close()
+        qtbot.waitUntil(lambda: not window.isVisible())
+
+
+def test_removing_last_watch_cancels_scan_and_stale_work(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Remove a root during decoding and ensure stale requests cannot restore it."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 3)
+    store = Store(tmp_path / "library.sqlite")
+    cache = tmp_path / "cache"
+    reached, release = threading.Event(), threading.Event()
+    inspect_image = scanner.inspect_image
+
+    def inspect_with_pause(path: Path, cache: Path) -> dict[str, object]:
+        """Hold the second photo at a cancellable scan boundary."""
+        if path.name == "image-1.jpg":
+            reached.set()
+            if not release.wait(10):
+                raise TimeoutError("Test did not release the scanner")
+        return inspect_image(path, cache)
+
+    def settings(organization: str, application: str) -> QtCore.QSettings:
+        """Write the automatic indexing pause to an isolated settings file."""
+        return QtCore.QSettings(str(tmp_path / "settings.ini"), QtCore.QSettings.Format.IniFormat)
+
+    monkeypatch.setattr(scanner, "inspect_image", inspect_with_pause)
+    monkeypatch.setattr("focal.ui.main_window.QSettings", settings)
+    window = MainWindow(store, cache)
+    qtbot.addWidget(window)
+    dialog = SettingsDialog(store, cache, window.busy, window.set_maintenance, window)
+    qtbot.addWidget(dialog)
+    dialog.folderRemoved.connect(window.folder_removed)
+    window.show()
+
+    try:
+        # Act
+        window.import_folder(root)
+        qtbot.waitUntil(reached.is_set)
+        dialog.reload()
+        qtbot.waitUntil(lambda: dialog.folders.count() == 1)
+        dialog.folders.setCurrentRow(0)
+        with qtbot.waitSignal(dialog.folderRemoved):
+            dialog.remove_folder()
+        release.set()
+        qtbot.waitUntil(lambda: not window.jobs and not window.tasks)
+        window.import_folder(root, saved=True)
+        qtbot.waitUntil(lambda: not window.jobs and not window.tasks)
+        rows = window.journal.history()
+
+        # Assert
+        assert store.folders() == []
+        assert {row.state for row in rows if row.kind == "scan"} == {"cancelled"}
+        assert store.count() == 1
+        assert (root / "image-2.jpg").is_file()
+        assert not window.monitor.periodic.isActive()
+        assert not window.monitor.watcher.directories()
+        assert window.pause_ai.text() == "Resume AI indexing"
+    finally:
+        # Cleanup
+        release.set()
+        dialog.close()
+        window.close()
+        qtbot.waitUntil(lambda: not window.isVisible())
+
+
+def test_add_folder_from_favorites_shows_imported_photos(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show the imported photos even when the folder picker opens from a filtered gallery."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 3)
+    window = MainWindow(
+        Store(tmp_path / "library.sqlite"), tmp_path / "cache", AppConfig(monitoring=False)
+    )
+    qtbot.addWidget(window)
+    window.show()
+    names = [window.sidebar.item(row).text() for row in range(window.sidebar.count())]
+    window.sidebar.setCurrentRow(names.index("Favorites"))
+
+    def choose_directory(parent: QtWidgets.QWidget, caption: str) -> str:
+        """Return the generated photo folder without opening a native dialog."""
+        return str(root)
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getExistingDirectory", choose_directory)
+
+    try:
+        # Act
+        window.add.click()
+        qtbot.waitUntil(
+            lambda: "Scan complete" in window.status.text() and not window.model.fetching
+        )
+
+        # Assert
+        assert window.gallery_title.text() == "All Photos"
+        assert window.grid.isVisible()
+        assert window.model.rowCount() == 3
+    finally:
+        # Cleanup
+        window.close()
+        qtbot.waitUntil(lambda: not window.isVisible())
 
 
 def test_import_and_rescan_end_to_end(qtbot: QtBot, tmp_path: Path) -> None:

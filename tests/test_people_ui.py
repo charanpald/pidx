@@ -8,8 +8,16 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QContextMenuEvent, QHelpEvent, QMouseEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QInputDialog,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QToolTip,
+)
 from pytestqt.qtbot import QtBot
 from sqlalchemy import inspect
 from test_core import dataset
@@ -126,6 +134,10 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
         f"Person {card.id} ({count})"
         for card, count in zip(view.people_records, (3, 2), strict=True)
     ]
+
+    assert view.people.isWrapping()
+    assert all(card.example for card in view.people_records)
+    assert all(not view.people.item(row).icon().isNull() for row in range(view.people.count()))
 
     # Arrange
     face_id = view.faces.item(0).data(Qt.ItemDataRole.UserRole)
@@ -454,3 +466,150 @@ def test_hide_person_preserves_corrections_and_can_be_undone(qtbot: QtBot, tmp_p
 
     # Cleanup
     view.close()
+
+
+@pytest.mark.parametrize("confirm_merge", [False, True])
+def test_naming_a_group_with_an_existing_name(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirm_merge: bool
+) -> None:
+    """Ask before merging a same-name group and preserve both groups when cancelled."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 5)
+    store = Store(tmp_path / "db")
+    scan(store, root, tmp_path / "cache", threading.Event())
+    save_config(store, FaceConfig(minimum_faces=1))
+    service = FaceService(store)
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    target, source = service.people(by_face_count=True)
+    service.rename(target.id, "Alice")
+    prompts: list[str] = []
+
+    def question(
+        parent: PeopleView,
+        title: str,
+        message: str,
+        buttons: QMessageBox.StandardButton,
+        default: QMessageBox.StandardButton,
+    ) -> QMessageBox.StandardButton:
+        """Record the destination shown and simulate the user's decision."""
+        prompts.append(message)
+        return (
+            QMessageBox.StandardButton.Yes if confirm_merge else QMessageBox.StandardButton.Cancel
+        )
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    view = PeopleView(service)
+    qtbot.addWidget(view)
+    view.show()
+    qtbot.waitUntil(lambda: view.people.count() == 2 and not view.jobs)
+    view.people.setCurrentRow(1)
+    view.rename()
+    editor = view.people.findChild(QLineEdit)
+    assert editor is not None
+
+    # Act
+    qtbot.keyClicks(editor, "  alice  ")
+    qtbot.keyClick(editor, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: bool(prompts) and not view.jobs)
+    groups = service.people(by_face_count=True)
+    faces = service.faces(person_id=target.id)
+
+    # Assert
+    assert prompts == [f"Merge the group you are naming into Alice (person ID {target.id})?"]
+    if confirm_merge:
+        assert [(card.id, card.name, card.count) for card in groups] == [(target.id, "Alice", 5)]
+        assert len(faces) == 5 and all(face.locked for face in faces)
+        assert view.people.count() == 1
+    else:
+        assert [(card.id, card.count) for card in groups] == [(target.id, 3), (source.id, 2)]
+        assert groups[1].name == source.name
+        assert view.people.count() == 2
+
+
+def test_photo_viewer_shows_and_renames_hovered_face(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Highlight a rotated photo's face, show its name, and refresh it after the menu edit."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 5)
+    cache = tmp_path / "cache"
+    store = Store(tmp_path / "db")
+    scan(store, root, cache, threading.Event())
+    save_config(store, FaceConfig(minimum_faces=1))
+    service = FaceService(store)
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    person = service.people()[0]
+    service.rename(person.id, "Alice")
+    photo_id = service.faces(person_id=person.id)[0].photo_id
+    window = MainWindow(store, cache)
+    qtbot.addWidget(window)
+    window.show()
+    window.open_face_photo(photo_id)
+    viewer = window.viewer
+    assert viewer is not None
+    qtbot.waitUntil(lambda: len(viewer.face_regions) == 1)
+    viewer.rotate()
+    region = viewer.face_regions[0]
+    point = viewer.canvas.mapFromScene(region.rect().center())
+    viewport = viewer.canvas.viewport()
+    global_point = viewport.mapToGlobal(point)
+    outside = viewport.rect().topLeft()
+
+    def move_pointer(position: QPoint) -> None:
+        """Deliver a mouse move to the viewport under the offscreen Qt platform."""
+        event = QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(position),
+            QPointF(viewport.mapToGlobal(position)),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(viewport, event)
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Alicia", True))
+
+    try:
+        # Act
+        move_pointer(point)
+        QApplication.sendEvent(viewport, QHelpEvent(QEvent.Type.ToolTip, point, global_point))
+
+        # Assert
+        assert "Alice" in QToolTip.text()
+        assert region.pen().style() == Qt.PenStyle.SolidLine
+        assert region.pen().isCosmetic()
+        assert viewport.cursor().shape() == Qt.CursorShape.PointingHandCursor
+
+        # Act
+        move_pointer(outside)
+
+        # Assert
+        assert region.pen().style() == Qt.PenStyle.NoPen
+        assert viewport.cursor().shape() == Qt.CursorShape.ArrowCursor
+
+        # Act
+        QApplication.sendEvent(
+            viewport, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, global_point)
+        )
+        menu = viewer.findChild(QMenu)
+        assert menu is not None
+        qtbot.keyClick(menu, Qt.Key.Key_Down)
+        qtbot.keyClick(menu, Qt.Key.Key_Return)
+        qtbot.waitUntil(
+            lambda: bool(viewer.face_regions) and viewer.face_regions[0].face.name == "Alicia"
+        )
+        people = service.people()
+
+        # Assert
+        assert any(card.id == person.id and card.name == "Alicia" for card in people)
+        assert viewer.current is not None and viewer.current.id == photo_id
+        assert viewer.canvas.itemAt(point) is viewer.face_regions[0]
+    finally:
+        # Cleanup
+        QToolTip.hideText()
+        window.close()
+        qtbot.waitUntil(lambda: not window.isVisible())
