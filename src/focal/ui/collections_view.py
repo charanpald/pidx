@@ -437,8 +437,8 @@ class CollectionsView(QWidget):
             QMessageBox.question(
                 self,
                 "Empty Catalog Trash?",
-                "Photos will disappear from Trash and can no longer be restored in pidx. "
-                "Original files stay where they are.",
+                "Photos will disappear from Trash. Original files stay where they are. "
+                "To bring them back later, use Add folder to re-import their originals.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )

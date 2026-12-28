@@ -104,7 +104,8 @@ Forced-kill orphan cleanup and the 100k real-photo benchmark remain outstanding;
 - [x] Recoverable catalog Trash, including records whose originals are missing; restore preserves
   tags, albums, favorites and face corrections. Settings can move all indexed photos to Trash after
   confirmation. Empty Trash permanently removes entries from the Trash view while retaining
-  originals and catalog edits.
+  originals and catalog edits. Explicitly adding their folder again re-imports emptied photos
+  found on disk. Routine rescans preserve Trash status.
 - [x] GPS normalization and a searchable offline Places tree grouped by country, with galleries for
   each city or town, all geotagged photos, and outlying locations. Bundled GeoNames population and
   distance estimates fold smaller nearby localities into larger urban groups.

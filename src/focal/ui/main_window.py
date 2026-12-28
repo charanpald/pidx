@@ -77,7 +77,7 @@ class MainWindow(QMainWindow):
         self.journal = JobJournal(store)
         self.closing = self.maintenance_mode = False
         self.extra_section = ""
-        self.pending_folders: set[str] = set()
+        self.pending_folders: dict[str, bool] = {}
         self.cancelled_folders: set[str] = set()
         self.cache_trim_pending = False
         self.pool = QThreadPool(self)
@@ -542,7 +542,12 @@ class MainWindow(QMainWindow):
         row = rows[0]
         payload = json.loads(row.payload)
         if row.kind == "scan":
-            self.import_folder(Path(row.key), row.id)
+            self.import_folder(
+                Path(row.key),
+                row.id,
+                saved=True,
+                reimport_emptied=payload.get("reimport_emptied") is True,
+            )
         elif row.kind == "duplicates":
             self.collections["Duplicates"].find_similar()
         elif (
@@ -1038,7 +1043,7 @@ class MainWindow(QMainWindow):
             return
         self.return_to_gallery()
         self.sidebar.setCurrentRow(0)
-        self.import_folder(folder)
+        self.import_folder(folder, reimport_emptied=True)
 
     def run_task(self, job: Job) -> None:
         """Retain a general worker until its completion signal releases UI references."""
@@ -1071,7 +1076,7 @@ class MainWindow(QMainWindow):
         self.empty_add.setVisible(can_import)
         self.empty_hint.setVisible(self.model.person_id is None)
         self.empty_hint.setText(
-            "Choose a folder or drop it here. To recover previously indexed photos, open Trash."
+            "Restore photos from Trash, or add their folder again to re-import photos after emptying Trash."
             if can_import
             else "Mark a photo as a favorite to find it here."
         )
@@ -1142,7 +1147,7 @@ class MainWindow(QMainWindow):
         """Cancel work for a removed root and pause AI indexing after the last removal."""
         if path in self.active_folders:
             self.cancelled_folders.add(path)
-        self.pending_folders.discard(path)
+        self.pending_folders.pop(path, None)
         if (job := self.folder_scans.get(path)) is not None:
             job.cancel.resume_on_restart = False
             job.cancel.set()
@@ -1152,7 +1157,12 @@ class MainWindow(QMainWindow):
             self.toggle_ai_indexing()
 
     def import_folder(
-        self, folder: Path, job_id: str | None = None, *, saved: bool = False
+        self,
+        folder: Path,
+        job_id: str | None = None,
+        *,
+        saved: bool = False,
+        reimport_emptied: bool = False,
     ) -> None:
         """Persist and deduplicate a root scan before beginning background discovery."""
         if self.closing or self.maintenance_mode:
@@ -1160,7 +1170,7 @@ class MainWindow(QMainWindow):
         register = not saved and job_id is None
         key = str(folder.expanduser().resolve()) if not saved else str(folder)
         if key in self.active_folders:
-            self.pending_folders.add(key)
+            self.pending_folders[key] = reimport_emptied or self.pending_folders.get(key, False)
             return
         self.active_folders.add(key)
         self.cancelled_folders.discard(key)
@@ -1174,14 +1184,15 @@ class MainWindow(QMainWindow):
                 data = Path(str(self.store.engine.url.database)).resolve().parent
                 if Path(key) in {self.cache.resolve(), data}:
                     raise ValueError("Choose a photo directory, not pidx's data or cache directory")
-            return job_id or self.journal.enqueue("scan", key, {}, register_folder=register)
+            payload = {"reimport_emptied": True} if reimport_emptied else {}
+            return job_id or self.journal.enqueue("scan", key, payload, register_folder=register)
 
         task = Job(enqueue)
-        task.signals.result.connect(lambda jid: self.start_scan(Path(key), jid))
+        task.signals.result.connect(lambda jid: self.start_scan(Path(key), jid, reimport_emptied))
         task.signals.error.connect(lambda _: self.active_folders.discard(key))
         self.run_task(task)
 
-    def start_scan(self, folder: Path, job_id: str) -> None:
+    def start_scan(self, folder: Path, job_id: str, reimport_emptied: bool) -> None:
         """Run one durable scan and refresh dependent indexes after successful completion."""
         key, cache = str(folder), self.cache
         if self.closing or self.maintenance_mode or key in self.cancelled_folders:
@@ -1213,7 +1224,15 @@ class MainWindow(QMainWindow):
                         f"{value.phase}: {value.completed}/{value.total} checked, {value.errors} errors"
                     )
 
-                return scan(self.store, folder, cache, cancel, report=detail, register_folder=False)
+                return scan(
+                    self.store,
+                    folder,
+                    cache,
+                    cancel,
+                    report=detail,
+                    register_folder=False,
+                    reimport_emptied=reimport_emptied,
+                )
 
             if key not in self.store.folders():
                 self.journal.update(job_id, state="cancelled", message="Library folder was removed")
@@ -1261,9 +1280,9 @@ class MainWindow(QMainWindow):
             self.cancel_button.setEnabled(bool(self.jobs))
             self.cancel_button.setVisible(bool(self.jobs))
             if not self.closing and not self.maintenance_mode:
-                if key in self.pending_folders:
-                    self.pending_folders.discard(key)
-                    self.import_folder(folder, saved=True)
+                pending_reimport = self.pending_folders.pop(key, None)
+                if pending_reimport is not None:
+                    self.import_folder(folder, saved=True, reimport_emptied=pending_reimport)
                 if successful and not job.cancel.is_set():
                     self.request_ai_index()
                 if not self.jobs:

@@ -25,7 +25,8 @@ albums, Trash, rotation and duplicate review never rewrite, rename or delete the
   Missing originals remain listed in Trash; restoring their records does not recreate missing files.
   A rescan never automatically undoes Trash. Favorites, ratings, tags, albums and identity corrections
   are retained. **Empty Trash…** permanently removes all entries from the Trash view after
-  confirmation. pidx retains originals and catalog edits, and rescans keep emptied entries hidden.
+  confirmation. Routine rescans keep emptied entries hidden. Use **Add folder** and choose the
+  original folder again to bring back photos that are still on disk, with their catalog edits.
 
 ## Duplicate review
 

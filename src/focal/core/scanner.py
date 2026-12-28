@@ -120,21 +120,22 @@ def inspect_image(path: Path, cache: Path) -> dict:
 
 def _discovered_paths(
     connection: Connection,
-) -> Iterator[tuple[str, int | None, str | None, int | None, int | None, bool | None]]:
+) -> Iterator[tuple[str, int | None, str | None, int | None, int | None, bool | None, bool | None]]:
     """Read discovered paths and their current catalog state in bounded, ordered batches."""
     after = ""
     while True:
         with connection.exec_driver_sql(
             "SELECT seen.path, photos.metadata_version, photos.thumbnail, photos.size, "
-            "photos.mtime_ns, photos.missing FROM seen LEFT JOIN photos ON photos.path=seen.path "
+            "photos.mtime_ns, photos.missing, photos.trash_emptied "
+            "FROM seen LEFT JOIN photos ON photos.path=seen.path "
             "WHERE seen.path > ? ORDER BY seen.path LIMIT 200",
             (after,),
         ) as result:
             rows = result.all()
         if not rows:
             return
-        for filename, version, thumbnail, size, mtime_ns, missing in rows:
-            yield filename, version, thumbnail, size, mtime_ns, missing
+        for filename, version, thumbnail, size, mtime_ns, missing, trash_emptied in rows:
+            yield filename, version, thumbnail, size, mtime_ns, missing, trash_emptied
         after = rows[-1][0]
 
 
@@ -147,11 +148,13 @@ def scan(
     report: Callable[[ScanProgress], None] = lambda _: None,
     *,
     register_folder: bool = True,
+    reimport_emptied: bool = False,
 ) -> tuple[int, int]:
     """Discover and index a photo root incrementally without changing original files.
 
     Return ``(indexed, errors)`` and include unchanged/error files in reported progress.
     Set register_folder to false when the caller has already saved the root.
+    Explicit reimports can bring back discovered photos previously emptied from Trash.
     Cancellation retains completed records and skips missing-file reconciliation. Only an
     unambiguous checksum-matched move within this root reuses a prior photo identity.
     """
@@ -211,9 +214,8 @@ def scan(
             connection.commit()
             report(ScanProgress("Indexing", total=discovered))
             reported_indexed = 0
-            for completed, (filename, version, thumbnail, size, mtime_ns, missing) in enumerate(
-                _discovered_paths(connection), 1
-            ):
+            for completed, entry in enumerate(_discovered_paths(connection), 1):
+                filename, version, thumbnail, size, mtime_ns, missing, trash_emptied = entry
                 if cancel.is_set():
                     return processed, errors
                 path = Path(filename)
@@ -227,11 +229,14 @@ def scan(
                         and mtime_ns == stat.st_mtime_ns
                         and Path(thumbnail).exists()
                     )
-                    if unchanged and missing:
+                    if unchanged and (missing or (reimport_emptied and trash_emptied)):
                         with store.session.begin() as session:
                             photo = session.scalar(select(Photo).where(Photo.path == filename))
                             if photo is not None:
                                 photo.missing = False
+                                if reimport_emptied and photo.trash_emptied:
+                                    photo.trashed = photo.trash_emptied = False
+                                    processed += 1
                     if not unchanged:
                         values = inspect_image(path, cache)
                         if cancel.is_set():
@@ -261,6 +266,8 @@ def scan(
                             for key, value in values.items():
                                 setattr(photo, key, value)
                             photo.missing = False
+                            if reimport_emptied and photo.trash_emptied:
+                                photo.trashed = photo.trash_emptied = False
                         processed += 1
                         progress(f"Indexed {processed}: {path.name}")
                 except (OSError, ValueError, Image.DecompressionBombError):

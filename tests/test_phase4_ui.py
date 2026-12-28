@@ -573,10 +573,11 @@ def test_restore_all_after_readding_trashed_folder(
         qtbot.waitUntil(lambda: not window.isVisible())
 
 
+@pytest.mark.parametrize("regenerate_thumbnail", [False, True])
 def test_empty_catalog_trash_keeps_originals_and_edits(
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, regenerate_thumbnail: bool
 ) -> None:
-    """Cancel or confirm emptying Trash and keep retired entries hidden after rescanning."""
+    """Re-add emptied originals from an empty gallery while preserving ordinary Trash and edits."""
     # Arrange
     root, cache = tmp_path / "photos", tmp_path / "cache"
     dataset(root, 3)
@@ -622,6 +623,33 @@ def test_empty_catalog_trash_keeps_originals_and_edits(
         with store.session() as session:
             record = session.get(Photo, retired.id)
             assert record is not None and record.rating == 4
+
+        # Arrange
+        library.trash([visible.id])
+        if regenerate_thumbnail:
+            Path(retired.thumbnail).unlink()
+
+        # Act
+        window.sidebar.setCurrentRow(names.index("All Photos"))
+        qtbot.waitUntil(lambda: not window.model.fetching)
+
+        # Assert
+        assert window.model.total == 0
+        assert window.empty.isVisible()
+
+        # Act
+        if not regenerate_thumbnail:
+            window.import_folder(root, saved=True)
+        window.add_photo_folder(root)
+        qtbot.waitUntil(lambda: window.model.total == 1 and not window.active_folders)
+
+        # Assert
+        assert window.grid.isVisible()
+        assert {photo.id: photo.rating for photo in store.page()} == {retired.id: 4}
+        assert [photo.id for photo in store.page(filters=SearchFilters(in_trash=True))] == [
+            visible.id
+        ]
+        assert Path(retired.thumbnail).is_file()
     finally:
         # Cleanup
         window.close()

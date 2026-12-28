@@ -30,26 +30,29 @@ class JobJournal:
     def enqueue(self, kind: str, key: str, payload: dict, *, register_folder: bool = False) -> str:
         """Create or reuse an active local job identified by kind and key.
 
-        An explicit scan import can save its root in the same transaction.
+        An explicit scan import can save its root in the same transaction. Scan requests
+        deduplicate only when their import options match.
         Return its durable ID before expensive work starts. Reject download requests: model
         installations must never be automatically resumed by the local-work journal.
         """
         if kind not in LOCAL_KINDS:
             raise ValueError("Only local indexing jobs can be persisted")
+        encoded_payload = json.dumps(payload, sort_keys=True)
         with self.store.session.begin() as session:
             if register_folder and kind == "scan":
                 session.execute(insert(Folder).values(path=key).on_conflict_do_nothing())
-            existing = session.scalar(
-                select(BackgroundJob).where(
-                    BackgroundJob.kind == kind,
-                    BackgroundJob.key == key,
-                    BackgroundJob.state.in_(["queued", "running"]),
-                )
+            active_jobs = select(BackgroundJob).where(
+                BackgroundJob.kind == kind,
+                BackgroundJob.key == key,
+                BackgroundJob.state.in_(["queued", "running"]),
             )
+            if kind == "scan":
+                active_jobs = active_jobs.where(BackgroundJob.payload == encoded_payload)
+            existing = session.scalar(active_jobs)
             if existing is not None:
                 return existing.id
             row = BackgroundJob(
-                id=uuid.uuid4().hex, kind=kind, key=key, payload=json.dumps(payload), state="queued"
+                id=uuid.uuid4().hex, kind=kind, key=key, payload=encoded_payload, state="queued"
             )
             session.add(row)
             return row.id
