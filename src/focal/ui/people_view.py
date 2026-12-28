@@ -10,6 +10,7 @@ from time import monotonic
 from PySide6 import QtWidgets
 from PySide6.QtCore import (
     QAbstractItemModel,
+    QMimeData,
     QModelIndex,
     QPersistentModelIndex,
     QSignalBlocker,
@@ -19,7 +20,17 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import (
+    QDrag,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QIcon,
+    QImage,
+    QKeySequence,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -31,7 +42,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QSplitter,
+    QStackedWidget,
     QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
@@ -55,6 +66,7 @@ from focal.ui.icons import ui_icon
 LIMIT = 100
 PERSON_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
 FACE_PHOTO_ROLE = Qt.ItemDataRole.UserRole + 1
+PERSON_DRAG_FORMAT = "application/x-pidx-person"
 
 
 class PersonNameDelegate(QStyledItemDelegate):
@@ -80,6 +92,69 @@ class PersonNameDelegate(QStyledItemDelegate):
             name = editor.text().strip()
             if name and name != index.data(PERSON_NAME_ROLE):
                 self.renamed.emit(index.data(Qt.ItemDataRole.UserRole), name)
+
+
+class PeopleGallery(QListWidget):
+    """Treat drops between group cards as merge requests without moving any list items."""
+
+    mergeRequested = Signal(int, int)
+
+    def startDrag(self, supported_actions: Qt.DropAction) -> None:
+        """Drag the selected group by its stable catalog ID and show its crop."""
+        item = self.currentItem()
+        if item is None:
+            return
+        mime_data = QMimeData()
+        mime_data.setData(PERSON_DRAG_FORMAT, str(item.data(Qt.ItemDataRole.UserRole)).encode())
+        drag = QDrag(self)
+        drag.setMimeData(mime_data)
+        drag.setPixmap(item.icon().pixmap(self.iconSize()))
+        drag.exec(Qt.DropAction.CopyAction)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        """Allow only drags that originated in this gallery while edits are available."""
+        if (
+            self.dragEnabled()
+            and event.source() is self
+            and event.mimeData().hasFormat(PERSON_DRAG_FORMAT)
+        ):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def merge_target(self, event: QDropEvent) -> tuple[int, int] | None:
+        """Resolve a drop onto a different card using viewport coordinates."""
+        if (
+            not self.dragEnabled()
+            or event.source() is not self
+            or not event.mimeData().hasFormat(PERSON_DRAG_FORMAT)
+        ):
+            return None
+        item = self.itemAt(event.position().toPoint())
+        if item is None:
+            return None
+        try:
+            source_id = int(bytes(event.mimeData().data(PERSON_DRAG_FORMAT).data()))
+        except ValueError:
+            return None
+        target_id = item.data(Qt.ItemDataRole.UserRole)
+        return (source_id, target_id) if source_id != target_id else None
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        """Show an allowed drag cursor only when hovering over a valid destination."""
+        if self.merge_target(event) is None:
+            event.ignore()
+        else:
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        """Submit a valid pair of group IDs for confirmation."""
+        people = self.merge_target(event)
+        if people is None:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.mergeRequested.emit(*people)
 
 
 class PeopleView(QWidget):
@@ -153,17 +228,22 @@ class PeopleView(QWidget):
         self.status.setWordWrap(True)
         self.status.setProperty("role", "mutedText")
         layout.addWidget(self.status)
-        body = QSplitter(Qt.Orientation.Vertical)
-        body.setChildrenCollapsible(False)
-        gallery = QWidget()
-        gallery_layout = QVBoxLayout(gallery)
+        self.pages = QStackedWidget()
+        self.gallery = QWidget()
+        gallery_layout = QVBoxLayout(self.gallery)
         gallery_layout.setContentsMargins(0, 0, 0, 0)
-        self.people = QListWidget()
+        self.people = PeopleGallery()
         self.people.setObjectName("peopleGallery")
         self.people.setAccessibleName("People gallery, sorted by face count")
         self.people.setViewMode(QListWidget.ViewMode.IconMode)
         self.people.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.people.setMovement(QListWidget.Movement.Static)
+        self.people.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+        # Static icon layout leaves viewport drops disabled by default.
+        self.people.viewport().setAcceptDrops(True)
+        self.people.mergeRequested.connect(
+            self.confirm_drop_merge, Qt.ConnectionType.QueuedConnection
+        )
         self.people.setWrapping(True)
         self.people.setWordWrap(True)
         self.people.setIconSize(QSize(104, 104))
@@ -172,11 +252,22 @@ class PeopleView(QWidget):
         delegate = PersonNameDelegate(self.people)
         delegate.renamed.connect(self.save_name)
         self.people.setItemDelegate(delegate)
-        self.people.itemClicked.connect(self.rename)
+        self.people.itemDoubleClicked.connect(self.open_person)
+        open_shortcut = QShortcut(self.people)
+        open_shortcut.setKeys([QKeySequence(Qt.Key.Key_Return), QKeySequence(Qt.Key.Key_Enter)])
+        open_shortcut.activated.connect(self.open_person)
+        open_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         rename_shortcut = QShortcut(QKeySequence("F2"), self.people, self.rename)
         rename_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         self.people.currentRowChanged.connect(self.select_person)
-        gallery_layout.addWidget(self.people)
+        self.empty_groups = QLabel(
+            "No visible groups. Choose Find faces or enable Show ignored groups "
+            "to review hidden people and small groups."
+        )
+        self.empty_groups.setWordWrap(True)
+        self.empty_groups.hide()
+        gallery_layout.addWidget(self.empty_groups)
+        gallery_layout.addWidget(self.people, 1)
         paging = QHBoxLayout()
         self.prev = QPushButton("Previous people")
         self.prev.clicked.connect(lambda: self.page_people(-1))
@@ -185,15 +276,21 @@ class PeopleView(QWidget):
         paging.addWidget(self.prev)
         paging.addWidget(self.next)
         gallery_layout.addLayout(paging)
-        body.addWidget(gallery)
-        review = QWidget()
-        right = QVBoxLayout(review)
-        right.setContentsMargins(0, 0, 0, 0)
-        self.heading = QLabel("Select a person to review face matches")
+        self.pages.addWidget(self.gallery)
+        self.review = QWidget()
+        review_layout = QVBoxLayout(self.review)
+        review_layout.setContentsMargins(0, 0, 0, 0)
+        review_header = QHBoxLayout()
+        self.back_button = QPushButton("Back to People")
+        self.back_button.clicked.connect(self.back_to_people)
+        review_header.addWidget(self.back_button)
+        self.heading = QLabel()
         self.heading.setProperty("role", "sectionHeading")
-        right.addWidget(self.heading)
+        review_header.addWidget(self.heading, 1)
+        review_layout.addLayout(review_header)
         self.faces = QListWidget()
         self.faces.setObjectName("faceGallery")
+        self.faces.setAccessibleName("Face matches, newest captures first")
         self.faces.setViewMode(QListWidget.ViewMode.IconMode)
         self.faces.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.faces.setIconSize(QSize(96, 96))
@@ -201,7 +298,7 @@ class PeopleView(QWidget):
         self.faces.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.faces.itemSelectionChanged.connect(self.update_actions)
         self.faces.itemDoubleClicked.connect(self.open_face_photo)
-        right.addWidget(self.faces)
+        review_layout.addWidget(self.faces, 1)
         face_paging = QHBoxLayout()
         self.prev_faces = QPushButton("Previous faces")
         self.prev_faces.clicked.connect(lambda: self.page_faces(-1))
@@ -212,14 +309,15 @@ class PeopleView(QWidget):
         self.ignored = QCheckBox("Include ignored")
         self.ignored.toggled.connect(lambda _: self.reload_faces())
         face_paging.addWidget(self.ignored)
-        right.addLayout(face_paging)
-        body.addWidget(review)
-        body.setStretchFactor(0, 3)
-        body.setStretchFactor(1, 2)
-        layout.addWidget(body, 1)
+        review_layout.addLayout(face_paging)
+        self.pages.addWidget(self.review)
+        layout.addWidget(self.pages, 1)
         actions = QHBoxLayout()
         self.person_actions: list[QPushButton] = []
         self.face_actions: list[QPushButton] = []
+        self.rename_button = QPushButton("Rename…")
+        self.rename_button.clicked.connect(self.rename)
+        actions.addWidget(self.rename_button)
         self.person_visibility = QPushButton("Hide person")
         self.person_visibility.clicked.connect(self.toggle_person_visibility)
         self.person_actions.append(self.person_visibility)
@@ -227,18 +325,23 @@ class PeopleView(QWidget):
         self.browse_button = QPushButton("Photos")
         self.browse_button.clicked.connect(self.browse)
         actions.addWidget(self.browse_button)
-        for text, callback, group in [
-            ("Merge into…", self.merge, self.person_actions),
-            ("Confirm", self.confirm, self.face_actions),
-            ("Split / reject", self.split, self.face_actions),
-            ("Assign to…", self.assign, self.face_actions),
-            ("Ignore", lambda: self.ignore(True), self.face_actions),
-            ("Restore", lambda: self.ignore(False), self.face_actions),
+        merge_button = QPushButton("Merge into…")
+        merge_button.clicked.connect(self.merge)
+        self.person_actions.append(merge_button)
+        actions.addWidget(merge_button)
+        face_actions = QHBoxLayout()
+        for text, callback in [
+            ("Confirm", self.confirm),
+            ("Split / reject", self.split),
+            ("Assign to…", self.assign),
+            ("Ignore", lambda: self.ignore(True)),
+            ("Restore", lambda: self.ignore(False)),
         ]:
             button = QPushButton(text)
             button.clicked.connect(callback)
-            group.append(button)
-            actions.addWidget(button)
+            self.face_actions.append(button)
+            face_actions.addWidget(button)
+        review_layout.addLayout(face_actions)
         layout.addLayout(actions)
         self.update_actions()
         job = Job(
@@ -456,6 +559,9 @@ class PeopleView(QWidget):
             self.loaded_config and self.config.enabled and not busy and not self.index_paused
         )
         self.cancel_button.setEnabled(self.running is not None)
+        self.people.setDragEnabled(not busy)
+        self.rename_button.setVisible(self.pages.currentWidget() is self.gallery)
+        self.rename_button.setEnabled(self.selected is not None and not busy)
         hidden = self.selected is not None and self.selected.hidden
         self.person_visibility.setText("Restore person" if hidden else "Hide person")
         for button in self.person_actions:
@@ -506,7 +612,9 @@ class PeopleView(QWidget):
                     suffix = " · Hidden" if card.hidden else ""
                     icon = fallback if image.isNull() else QIcon(QPixmap.fromImage(image))
                     item = QListWidgetItem(icon, f"{card.name} ({card.count:,}){suffix}")
-                    item.setToolTip(f"Person ID {card.id} · Click or press F2 to rename")
+                    item.setToolTip(
+                        f"Person ID {card.id} · Double-click to open · Drag onto a group to merge"
+                    )
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
                     item.setData(Qt.ItemDataRole.UserRole, card.id)
                     item.setData(PERSON_NAME_ROLE, card.name)
@@ -517,16 +625,13 @@ class PeopleView(QWidget):
                 )
                 row = index if index >= 0 else (0 if cards else -1)
                 self.people.setCurrentRow(row)
-            if live and index >= 0:
-                self.selected = self.people_records[index]
-                self.reload_faces()
-            else:
-                self.select_person(row)
-            if not cards:
-                self.heading.setText(
-                    "No visible groups. Choose Find faces or enable Show ignored groups to review hidden people and small groups."
-                )
-            self.update_actions()
+            self.empty_groups.setVisible(not cards)
+            self.select_person(row)
+            if self.pages.currentWidget() is self.review:
+                if index >= 0:
+                    self.reload_faces()
+                else:
+                    self.back_to_people()
 
         job.signals.result.connect(ready)
         self.submit(job)
@@ -543,10 +648,27 @@ class PeopleView(QWidget):
         self.reload()
 
     def select_person(self, row: int) -> None:
-        """Select an identity and reset its face-review pagination."""
+        """Select an identity for gallery actions without opening its faces."""
         self.selected = self.people_records[row] if 0 <= row < len(self.people_records) else None
+        self.update_actions()
+
+    def open_person(self, item: QListWidgetItem | None = None) -> None:
+        """Open the activated group's face gallery on its first page."""
+        if item is not None:
+            self.people.setCurrentItem(item)
+        if self.selected is None:
+            return
         self.face_offset = 0
+        self.pages.setCurrentWidget(self.review)
+        self.faces.setFocus()
         self.reload_faces()
+
+    def back_to_people(self) -> None:
+        """Return to the group gallery and discard any pending face page results."""
+        self.face_generation += 1
+        self.faces.clear()
+        self.pages.setCurrentWidget(self.gallery)
+        self.people.setFocus()
         self.update_actions()
 
     def page_faces(self, step: int) -> None:
@@ -556,12 +678,14 @@ class PeopleView(QWidget):
 
     def reload_faces(self) -> None:
         """Load current face cards and their private crops in a worker."""
+        if self.pages.currentWidget() is not self.review or self.selected is None:
+            return
         self.face_generation += 1
         generation = self.face_generation
         self.faces.clear()
+        self.prev_faces.setEnabled(False)
+        self.next_faces.setEnabled(False)
         self.update_actions()
-        if self.selected is None:
-            return
         person = self.selected
         offset, include = self.face_offset, self.ignored.isChecked()
         state = " · Hidden" if person.hidden else ""
@@ -718,6 +842,27 @@ class PeopleView(QWidget):
             2147483647,
         )
         return value if accepted else None
+
+    def confirm_drop_merge(self, source_id: int, target_id: int) -> None:
+        """Confirm the direction of the drop before queuing a catalog merge."""
+        if self.mutations or self.running is not None:
+            return
+        cards = {card.id: card for card in self.people_records}
+        source, target = cards.get(source_id), cards.get(target_id)
+        if source is None or target is None or source.id == target.id:
+            return
+        target_label = f"{target.name} (person ID {target.id}{', hidden' if target.hidden else ''})"
+        if (
+            QMessageBox.question(
+                self,
+                "Merge people?",
+                f"Merge {source.name} (person ID {source.id}) into {target_label}?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            == QMessageBox.StandardButton.Yes
+        ):
+            self.edit(lambda: self.service.merge(source_id, target_id))
 
     def merge(self) -> None:
         """Merge selected identities through the serialized correction service."""

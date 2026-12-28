@@ -39,8 +39,11 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Background detection/aligned embeddings; normalized boxes, private external embeddings and face crops.
 - [x] Model fingerprinting, checksum-specific caching including zero-face results, corruption repair and retry.
 - [x] Automatic normalized-cosine grouping into anonymous people; no automatic real-world naming.
-- [x] Paginated People gallery with representative face crops sorted by group face count, with face thumbnails sorted by descending capture date, inline renaming, and face review and corrections.
-- [x] Confirm a merge when an inline name matches an existing person group.
+- [x] Paginated People gallery with representative face crops sorted by group face count and inline
+  renaming. Double-click a group to open a dedicated review page with face thumbnails sorted by
+  descending capture date and correction controls.
+- [x] Drag one People group onto another to merge after confirmation. Confirm a merge when an
+  inline name matches an existing person group.
 - [x] Hover over a face in the photo viewer to see its outline and name, or right-click to rename its group.
 - [x] Double-click a face thumbnail to open its original in the full photo viewer.
 - [x] Persistent locks/rejections preserved during regrouping and same-version asset regeneration.

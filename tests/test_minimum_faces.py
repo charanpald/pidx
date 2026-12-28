@@ -216,7 +216,7 @@ def test_show_ignored_groups_allows_review_and_confirmation(
     index = next(i for i, person in enumerate(view.people_records) if person.count == 2)
 
     # Act
-    view.people.setCurrentRow(index)
+    view.people.itemDoubleClicked.emit(view.people.item(index))
     qtbot.waitUntil(lambda: view.faces.count() == 2)
 
     # Assert

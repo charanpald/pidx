@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QContextMenuEvent, QHelpEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, Qt
+from PySide6.QtGui import QContextMenuEvent, QDropEvent, QHelpEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QInputDialog,
@@ -31,7 +31,7 @@ from focal.database.store import Face, Photo, Store
 from focal.ui.face_settings import FaceSettings
 from focal.ui.index_progress import IndexProgress
 from focal.ui.main_window import MainWindow
-from focal.ui.people_view import PeopleView
+from focal.ui.people_view import PERSON_DRAG_FORMAT, PeopleView
 from focal.ui.photo_viewer import PhotoViewer
 
 
@@ -70,7 +70,9 @@ def test_people_shows_committed_groups_before_indexing_finishes(
     try:
         # Act
         view.start_index()
-        qtbot.waitUntil(lambda: blocked.is_set() and view.faces.count() == 3)
+        qtbot.waitUntil(lambda: blocked.is_set() and view.people.count() == 1)
+        view.people.itemDoubleClicked.emit(view.people.item(0))
+        qtbot.waitUntil(lambda: view.faces.count() == 3)
 
         # Assert
         assert view.running is not None
@@ -82,6 +84,7 @@ def test_people_shows_committed_groups_before_indexing_finishes(
 
     # Assert
     assert [card.count for card in view.people_records] == [5]
+    assert view.faces.isVisible() and view.faces.count() == 5
     assert not view.live_refresh.isActive()
 
 
@@ -123,6 +126,7 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     view.start_index()
     shown_during_work = progress.isVisible()
     qtbot.waitUntil(lambda: view.running is None and view.people.count() == 2, timeout=5000)
+    view.people.itemDoubleClicked.emit(view.people.item(0))
     qtbot.waitUntil(lambda: view.faces.count() == 3)
 
     # Assert
@@ -147,10 +151,12 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
         lambda: any("Confirmed" in view.faces.item(i).text() for i in range(view.faces.count()))
     )
     qtbot.waitUntil(lambda: not view.jobs)
-    position = view.people.visualItemRect(view.people.item(0)).center()
+    view.back_button.click()
+    view.activateWindow()
+    qtbot.waitUntil(view.people.hasFocus)
 
     # Act
-    qtbot.mouseClick(view.people.viewport(), Qt.MouseButton.LeftButton, pos=position)
+    qtbot.keyClick(view.people, Qt.Key.Key_F2)
     editor = view.people.findChild(QLineEdit)
 
     # Assert
@@ -167,7 +173,7 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     assert not view.mutations
 
     # Act
-    qtbot.mouseClick(view.people.viewport(), Qt.MouseButton.LeftButton, pos=position)
+    view.rename_button.click()
     editor = view.people.findChild(QLineEdit)
     assert editor is not None
     qtbot.keyClicks(editor, "Alice")
@@ -232,7 +238,10 @@ def test_people_sort_by_face_count_and_thumbnails_by_capture_date(
     # Act
     view.show()
     view.reload()
-    qtbot.waitUntil(lambda: len(view.people_records) == 2 and view.faces.count() == 4)
+    qtbot.waitUntil(lambda: len(view.people_records) == 2)
+    view.people.setFocus()
+    qtbot.keyClick(view.people, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: view.faces.count() == 4)
     face_ids = [view.faces.item(i).data(Qt.ItemDataRole.UserRole) for i in range(4)]
 
     # Assert
@@ -257,7 +266,7 @@ def test_people_photos_filter_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     service = FaceService(store)
     service.index(FakeProvider(), threading.Event())
     service.cluster(0.7, threading.Event())
-    person = service.people()[0]
+    person = service.people(by_face_count=True)[1]
     window = MainWindow(store, tmp_path / "cache")
     qtbot.addWidget(window)
     window.show()
@@ -268,10 +277,35 @@ def test_people_photos_filter_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
 
     # Assert
     assert window.showing_people
+    people_view = window.people_view
+    assert people_view.people.isVisible()
+    assert not people_view.faces.isVisible()
 
     # Arrange
-    faces = window.people_view.faces
+    groups = people_view.people
+    faces = people_view.faces
+    group = groups.item(1)
+    position = groups.visualItemRect(group).center()
+
+    # Act
+    qtbot.mouseClick(groups.viewport(), Qt.MouseButton.LeftButton, pos=position)
+
+    # Assert
+    assert groups.currentItem() is group
+    assert faces.count() == 0
+    assert not faces.isVisible()
+    assert groups.findChild(QLineEdit) is None
+
+    # Act
+    qtbot.mouseDClick(groups.viewport(), Qt.MouseButton.LeftButton, pos=position)
     qtbot.waitUntil(lambda: faces.count() == 2)
+
+    # Assert
+    assert faces.isVisible()
+    assert not groups.isVisible()
+    assert people_view.selected == person
+
+    # Arrange
     expected_id = service.faces(person_id=person.id)[1].photo_id
     expected = next(photo for photo in store.page() if photo.id == expected_id)
     position = faces.visualItemRect(faces.item(1)).center()
@@ -295,7 +329,21 @@ def test_people_photos_filter_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
 
     # Act
     embedded.back_button.click()
-    window.browse_person(person.id, person.name)
+
+    # Assert
+    assert faces.isVisible()
+    assert not groups.isVisible()
+
+    # Act
+    people_view.back_button.click()
+
+    # Assert
+    assert groups.isVisible()
+    assert groups.currentItem() is group
+    assert not faces.isVisible()
+
+    # Act
+    people_view.browse_button.click()
     qtbot.waitUntil(lambda: window.model.total == 2)
 
     # Assert
@@ -444,7 +492,7 @@ def test_hide_person_preserves_corrections_and_can_be_undone(qtbot: QtBot, tmp_p
     # Act
     view.show_ignored_groups.setChecked(True)
     qtbot.waitUntil(lambda: not view.jobs and view.people.count() == 2)
-    view.people.setCurrentRow(0)
+    view.people.itemDoubleClicked.emit(view.people.item(0))
     qtbot.waitUntil(lambda: not view.jobs and view.person_visibility.text() == "Restore person")
 
     # Assert
@@ -463,6 +511,102 @@ def test_hide_person_preserves_corrections_and_can_be_undone(qtbot: QtBot, tmp_p
     # Assert
     assert restored_faces == original_faces
     assert {photo.id for photo in restored_photos} == {face.photo_id for face in original_faces}
+
+    # Cleanup
+    view.close()
+
+
+@pytest.mark.parametrize("drop_case", ["confirm", "cancel", "same group", "empty", "external"])
+def test_drag_group_onto_another_group(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drop_case: str
+) -> None:
+    """Request merges only for valid internal drops and edit the catalog on confirmation."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 5)
+    store = Store(tmp_path / "db")
+    save_config(store, FaceConfig(minimum_faces=1))
+    scan(store, root, tmp_path / "cache", threading.Event())
+    service = FaceService(store)
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    target, source = service.people(by_face_count=True)
+    original_face_ids = {face.id for face in service.faces()}
+    view = PeopleView(service)
+    qtbot.addWidget(view)
+    view.show()
+    qtbot.waitUntil(lambda: view.people.count() == 2 and not view.jobs)
+    prompts: list[str] = []
+    valid_drop = drop_case in ("confirm", "cancel")
+    mime_data = QMimeData()
+    mime_data.setData(PERSON_DRAG_FORMAT, str(source.id).encode())
+    row = 1 if drop_case == "same group" else 0
+    position = view.people.visualItemRect(view.people.item(row)).center()
+    if drop_case == "empty":
+        position = QPoint(-1, -1)
+
+    external_source = QObject(view)
+
+    class GroupDrop(QDropEvent):
+        """Supply an internal drag source in the offscreen drop event."""
+
+        def source(self) -> QObject:
+            """Identify the gallery for internal drops only."""
+            return external_source if drop_case == "external" else view.people
+
+    def question(
+        parent: PeopleView,
+        title: str,
+        message: str,
+        buttons: QMessageBox.StandardButton,
+        default: QMessageBox.StandardButton,
+    ) -> QMessageBox.StandardButton:
+        """Record the confirmation direction and select the requested answer."""
+        prompts.append(message)
+        assert default == QMessageBox.StandardButton.Cancel
+        return (
+            QMessageBox.StandardButton.Yes
+            if drop_case == "confirm"
+            else QMessageBox.StandardButton.Cancel
+        )
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    drop = GroupDrop(
+        QPointF(position),
+        Qt.DropAction.CopyAction,
+        mime_data,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+
+    # Act
+    view.people.dropEvent(drop)
+    if valid_drop:
+        qtbot.waitUntil(lambda: bool(prompts) and not view.jobs)
+    else:
+        QApplication.processEvents()
+    groups = service.people(by_face_count=True)
+    faces = service.faces(person_id=target.id)
+
+    # Assert
+    assert view.people.viewport().acceptDrops()
+    assert drop.isAccepted() == valid_drop
+    if valid_drop:
+        assert prompts == [
+            f"Merge {source.name} (person ID {source.id}) into "
+            f"{target.name} (person ID {target.id})?"
+        ]
+    else:
+        assert not prompts
+    if drop_case == "confirm":
+        assert [(group.id, group.count) for group in groups] == [(target.id, 5)]
+        assert {face.id for face in faces} == original_face_ids
+        assert all(face.locked for face in faces)
+        assert view.people.count() == 1
+    else:
+        assert groups == [target, source]
+        assert len(faces) == target.count
+        assert view.people.count() == 2
 
     # Cleanup
     view.close()

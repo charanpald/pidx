@@ -111,8 +111,10 @@ group visible. Automatic suppression does not delete detections or modify origin
 The People gallery shows one representative crop per group, with the largest groups first.
 It prefers the highest-scoring current detection, using face size to break ties. Each card shows
 the number of current, non-ignored faces. Hover over a card to see its person ID. The gallery
-and selected person's face matches page through up to 100 items at a time. Matches appear
-below the gallery in descending photo capture-date order.
+and each group's face matches page through up to 100 items at a time. Double-click a group
+or select it and press **Enter** to open its faces in descending photo capture-date order.
+Choose **Back to People** to return to the group gallery. To merge two groups, drag one
+onto the group you want to keep, then confirm the destination.
 Select a person and choose **Hide person** to remove them from People and person-photo filters.
 To reverse it, enable **Show ignored groups**, select the hidden person, and choose **Restore person**.
 Hiding keeps the person's name, face assignments and corrections. New matches can continue to be
@@ -121,8 +123,8 @@ assigned to the hidden person.
 Select one or more face thumbnails to use the correction controls. Double-click a face thumbnail to
 open its full photo.
 
-- Click a face card or focus it and press **F2** to edit its name. Press **Enter** to save or
-  **Escape** to cancel. Renaming confirms the group’s existing detections. Future automatic matches
+- In the group gallery, select a group and choose **Rename…** or press **F2**. Press **Enter**
+  to save or **Escape** to cancel. Renaming confirms the group’s existing detections. Future automatic matches
   remain suggestions until reviewed. If the name matches an existing group regardless of
   capitalization, pidx asks before merging into that group. If several groups match, choose
   the destination first. Cancel leaves both groups as they were.
