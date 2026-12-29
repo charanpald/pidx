@@ -29,6 +29,7 @@ from focal.database.store import Photo, Store
 from focal.ui.desktop_files import open_in_editor, reveal_in_file_manager
 from focal.ui.icons import ui_icon
 from focal.ui.photo_properties import PhotoProperties
+from focal.ui.video_player import VideoPlayer
 
 
 class Canvas(QGraphicsView):
@@ -135,6 +136,8 @@ class PhotoViewer(QtWidgets.QWidget):
         self.face_regions: list[FaceRegion] = []
         self.favorite_changes: dict[int, bool] = {}
         self.toolbar_icons: dict[QPushButton, str] = {}
+        self.image_buttons: list[QPushButton] = []
+        self.video: VideoPlayer | None = None
         self.photos, self.position, self.store, self.pool = photos, position, store, pool
         self.browse = browse
         self.current: Photo | None = None
@@ -143,10 +146,11 @@ class PhotoViewer(QtWidgets.QWidget):
         self.jobs: set[Job] = set()
         self.decode_jobs: set[Job] = set()
         self.generation = 0
-        self.setWindowTitle("pidx · Photo viewer")
+        self.setWindowTitle("pidx · Viewer")
         self.resize(1100, 760)
         self.setContentsMargins(0, 0, 0, 0)
         layout = QVBoxLayout(self)
+        self.viewer_layout = layout
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self.toolbar_bar = QtWidgets.QWidget()
@@ -186,6 +190,8 @@ class PhotoViewer(QtWidgets.QWidget):
             button = QPushButton(ui_icon(glyph, self.palette()), title)
             self.toolbar_icons[button] = glyph
             button.clicked.connect(callback)
+            if glyph in ("fit", "actual", "rotate"):
+                self.image_buttons.append(button)
             toolbar.addWidget(button)
         self.fullscreen_button = QPushButton(ui_icon("fullscreen", self.palette()), "Full screen")
         self.toolbar_icons[self.fullscreen_button] = "fullscreen"
@@ -259,6 +265,12 @@ class PhotoViewer(QtWidgets.QWidget):
 
     def load(self) -> None:
         """Decode the current filtered photo asynchronously and ignore obsolete results."""
+        if self.video is not None and self.video.isVisibleTo(self):
+            self.video.clear()
+            self.video.hide()
+            self.canvas.show()
+        for button in self.image_buttons:
+            button.show()
         for old_job in self.decode_jobs:
             old_job.cancel.set()
         self.generation += 1
@@ -276,7 +288,7 @@ class PhotoViewer(QtWidgets.QWidget):
 
         def decode(
             cancel: threading.Event, progress: Callable[[str], None]
-        ) -> tuple[Photo, QImage, int, int] | None:
+        ) -> tuple[Photo, QImage | None, int, int] | None:
             """Resolve the filtered position and decode the selected original in a worker."""
             if browse is None:
                 total = len(self.photos)
@@ -299,21 +311,25 @@ class PhotoViewer(QtWidgets.QWidget):
                 photo = records[0]
             if cancel.is_set():
                 return None
-            return photo, decode_image(Path(photo.path)), total, actual_position
+            image = None if photo.is_video else decode_image(Path(photo.path))
+            return photo, image, total, actual_position
 
         job = Job(decode)
 
-        def ready(result: tuple[Photo, QImage, int, int] | None) -> None:
+        def ready(result: tuple[Photo, QImage | None, int, int] | None) -> None:
             """Apply a completed worker result only to the current view generation."""
             if generation == self.generation and result is not None:
                 photo, image, self.total, self.position = result
                 self.current = photo
-                self.scene.addPixmap(QPixmap.fromImage(image))
-                self.scene.setSceneRect(0, 0, image.width(), image.height())
                 self.show_favorite(photo.favorite)
                 self.favorite_button.setEnabled(not self.busy)
-                self.fit()
-                self.refresh_faces()
+                if image is None:
+                    self.open_video(photo)
+                else:
+                    self.scene.addPixmap(QPixmap.fromImage(image))
+                    self.scene.setSceneRect(0, 0, image.width(), image.height())
+                    self.fit()
+                    self.refresh_faces()
 
         job.signals.result.connect(ready)
 
@@ -327,6 +343,27 @@ class PhotoViewer(QtWidgets.QWidget):
 
         job.signals.error.connect(failed)
         self.submit_read(job)
+
+    def open_video(self, photo: Photo) -> None:
+        """Swap the image canvas for the inline player without changing viewer navigation."""
+        if self.video is None:
+            self.video = VideoPlayer(self)
+            self.video.output.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.video.output.customContextMenuRequested.connect(self.video_menu)
+            self.viewer_layout.insertWidget(
+                self.viewer_layout.indexOf(self.canvas) + 1, self.video, 1
+            )
+        self.canvas.hide()
+        for button in self.image_buttons:
+            button.hide()
+        self.video.show()
+        self.video.open_video(Path(photo.path))
+        self.video.play_button.setFocus()
+
+    def video_menu(self, point: QPoint) -> None:
+        """Show the catalog context menu at the pointer on the video output."""
+        if self.video is not None:
+            self.show_item_menu(self.video.output.mapToGlobal(point))
 
     def submit_read(self, job: Job) -> None:
         """Track cancellable viewer reads until their signals have drained."""
@@ -348,7 +385,7 @@ class PhotoViewer(QtWidgets.QWidget):
     def refresh_faces(self) -> None:
         """Load current supported face regions without decoding or moving the photo again."""
         service, photo, status = self.face_service, self.current, self.face_status
-        if service is None or photo is None or status is None:
+        if service is None or photo is None or photo.is_video or status is None:
             return
         if self.face_job is not None:
             self.face_job.cancel.set()
@@ -383,11 +420,14 @@ class PhotoViewer(QtWidgets.QWidget):
 
     def photo_menu(self, point: QPoint) -> None:
         """Offer actions for the loaded photo and rename a face group when hit."""
+        self.show_item_menu(self.canvas.viewport().mapToGlobal(point), self.canvas.face_at(point))
+
+    def show_item_menu(self, global_position: QPoint, region: FaceRegion | None = None) -> None:
+        """Expose the appropriate catalog and viewer actions at a global position."""
         photo = self.current
         if photo is None:
             return
         menu = QMenu(self)
-        region = self.canvas.face_at(point)
         if region is not None and region.face.person_id is not None:
             person_id, name = region.face.person_id, region.face.name
             menu.addAction(
@@ -402,17 +442,21 @@ class PhotoViewer(QtWidgets.QWidget):
             "Copy file path", lambda: QtWidgets.QApplication.clipboard().setText(photo.path)
         )
         menu.addAction("File properties…", lambda: PhotoProperties(photo, self).open())
-        menu.addAction("Open in external editor…", lambda: open_in_editor(self, Path(photo.path)))
+        if not photo.is_video:
+            menu.addAction(
+                "Open in external editor…", lambda: open_in_editor(self, Path(photo.path))
+            )
         menu.addAction(
             "Open in file manager", lambda: reveal_in_file_manager(self, Path(photo.path))
         )
         menu.addSeparator()
-        menu.addAction("Fit", self.fit)
-        menu.addAction("1:1", self.actual_size)
-        menu.addAction("Rotate view", self.rotate)
+        if not photo.is_video:
+            menu.addAction("Fit", self.fit)
+            menu.addAction("1:1", self.actual_size)
+            menu.addAction("Rotate view", self.rotate)
         menu.addAction(self.fullscreen_button.text(), self.toggle_fullscreen)
         menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.canvas.viewport().mapToGlobal(point))
+        menu.popup(global_position)
 
     def fit(self) -> None:
         """Fit the complete displayed image into the available viewer canvas."""
@@ -468,7 +512,9 @@ class PhotoViewer(QtWidgets.QWidget):
         self.pool.start(job, 20)
 
     def cancel_decode(self) -> None:
-        """Invalidate and cancel image reads while allowing catalog edits to finish."""
+        """Release playback and cancel image reads while allowing catalog edits to finish."""
+        if self.video is not None:
+            self.video.clear()
         for job in self.decode_jobs:
             job.cancel.set()
         self.generation += 1

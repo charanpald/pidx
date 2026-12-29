@@ -417,9 +417,11 @@ def test_phase_three_schema_upgrade_preserves_catalog(tmp_path: Path) -> None:
     store = Store(tmp_path / "library.sqlite")
     with store.engine.begin() as connection:
         connection.exec_driver_sql("DROP INDEX ix_photos_visibility_capture")
+        connection.exec_driver_sql("DROP INDEX ix_photos_media_capture")
+        connection.exec_driver_sql("ALTER TABLE image_embeddings DROP COLUMN is_document")
         for table in ("similar_members", "similarity_runs", "perceptual_hashes", "background_jobs"):
             connection.exec_driver_sql(f"DROP TABLE {table}")
-        for column in ("trashed", "latitude", "longitude", "metadata_version"):
+        for column in ("trashed", "latitude", "longitude", "metadata_version", "is_video"):
             connection.exec_driver_sql(f"ALTER TABLE photos DROP COLUMN {column}")
         connection.exec_driver_sql(
             "INSERT INTO photos (id,path,folder,filename,size,mtime_ns,width,height,checksum,capture,metadata_json,thumbnail,imported,favorite,missing) VALUES (1,'/original.jpg','/','original.jpg',10,20,30,40,'abc','2024:01:01 00:00:00','{}','/cache','2024-01-01 00:00:00',1,0)"
@@ -433,5 +435,5 @@ def test_phase_three_schema_upgrade_preserves_catalog(tmp_path: Path) -> None:
 
     # Assert
     assert photo.id == 1 and photo.favorite and not photo.trashed
-    assert photo.latitude is None and photo.metadata_version == 0
+    assert photo.latitude is None and photo.metadata_version == 0 and not photo.is_video
     assert LibraryService(reopened).timeline()[0].count == 1

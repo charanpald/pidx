@@ -393,3 +393,18 @@ trashed photos after confirmation, preserving catalog edits and leaving original
 Removing a library folder cancels its scans and discards queued watch work. Removing the last
 folder also pauses AI indexing. Previously indexed photos remain available in the catalog, and
 Resume AI indexing can process them on demand.
+
+## Videos and document images
+
+- [x] Scan local MP4, MOV, M4V, MKV, WebM, AVI, and MPEG files, store video metadata and
+  bounded thumbnails, and browse them in the Videos sidebar section.
+- [x] Play, pause, seek, and mute videos in the existing viewer with Qt Multimedia.
+- [x] Browse document images in Documents. Manual inclusion and exclusion are catalog
+  tag decisions. Optional local semantic indexing classifies likely documents against
+  the current image checksum and retains manual decisions.
+- [x] Migration `0011_media_documents` defaults older catalog records to still images
+  and backfills document estimates on the next semantic index pass from cached vectors.
+
+Video indexing requires local FFmpeg and ffprobe binaries. Playback codec availability
+depends on the Qt Multimedia backend. Still-image AI and perceptual duplicate matching
+skip videos. Exact checksum matching applies to both media types.

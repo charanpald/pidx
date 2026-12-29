@@ -676,3 +676,53 @@ def test_explore_excludes_text_heavy_images_before_filling_candidate_pool(
         f"image-{number}.jpg" for number in range(4)
     }
     assert provider.images == 6
+
+
+def test_document_estimates_backfill_and_honor_corrections(
+    semantic_library: tuple[Store, SemanticService, Path],
+) -> None:
+    """Classify cached embeddings and honor manual exclusions and changed checksums."""
+    # Arrange
+    store, service, _ = semantic_library
+
+    class DocumentCLIP(FakeCLIP):
+        """Use the first synthetic image direction as evidence for documents."""
+
+        def encode_text(self, texts: list[str]) -> list[tuple[float, ...]]:
+            """Map the document comparison to opposite directions for this fixture."""
+            if texts[0].startswith("a scanned paper document"):
+                document: tuple[float, ...] = (1.0, 0.0, 0.0)
+                other: tuple[float, ...] = (0.0, 1.0, 0.0)
+                return [document] * 4 + [other] * 3
+            return super().encode_text(texts)
+
+    provider = DocumentCLIP()
+    cancel = threading.Event()
+    settings = SemanticConfig(auto_tags=False)
+    service.index(provider, settings, cancel)
+    with store.session.begin() as session:
+        for embedding in session.scalars(select(ImageEmbedding)):
+            embedding.is_document = None
+    documents = SearchFilters(documents_only=True)
+
+    # Act
+    result = service.index(provider, settings, cancel)
+    detected = store.page(filters=documents)
+
+    # Assert
+    assert result == (4, 0)
+    assert provider.images == 4
+    assert [photo.filename for photo in detected] == ["image-0.jpg", "image-1.jpg"]
+
+    # Act
+    TagService(store).set_manual_tag([detected[0].id], "document", accepted=False)
+    after_review = store.page(filters=documents)
+    with store.session.begin() as session:
+        current = session.get(Photo, detected[1].id)
+        assert current is not None
+        current.checksum = "changed"
+    after_change = store.page(filters=documents)
+
+    # Assert
+    assert [photo.id for photo in after_review] == [detected[1].id]
+    assert after_change == []

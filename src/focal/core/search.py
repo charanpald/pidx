@@ -25,6 +25,8 @@ class SearchFilters:
     geo_bounds: tuple[float, float, float, float] | None = None
     autotag_id: int | None = None
     place_id: int | None = None
+    videos_only: bool = False
+    documents_only: bool = False
 
     def validate(self) -> None:
         """Reject configuration values outside supported ranges and required local-file constraints."""

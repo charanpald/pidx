@@ -128,27 +128,39 @@ class TagService:
             ]
 
     def add(self, photo_id: int, name: str) -> None:
-        """Add the requested entry without changing existing protected catalog decisions."""
+        """Apply an accepted manual tag to one catalog item."""
+        self.set_manual_tag([photo_id], name, accepted=True)
+
+    def set_manual_tag(
+        self, photo_ids: list[int], name: str, *, accepted: bool, images_only: bool = False
+    ) -> None:
+        """Apply a manual decision in one transaction, optionally skipping videos."""
         name = valid_name(name)
+        if not photo_ids:
+            return
         with self.store.session.begin() as session:
-            if session.get(Photo, photo_id) is None:
-                raise ValueError("Photo no longer exists")
             tag = session.scalar(select(Tag).where(Tag.key == name.casefold()))
             if tag is None:
                 tag = Tag(name=name, key=name.casefold())
                 session.add(tag)
                 session.flush()
-            session.merge(
-                PhotoTag(
-                    photo_id=photo_id,
-                    tag_id=tag.id,
-                    source="user",
-                    status="accepted",
-                    score=None,
-                    model_id="",
-                    source_checksum="",
+            for photo_id in photo_ids:
+                photo = session.get(Photo, photo_id)
+                if photo is None:
+                    raise ValueError("Catalog item no longer exists")
+                if images_only and photo.is_video:
+                    continue
+                session.merge(
+                    PhotoTag(
+                        photo_id=photo_id,
+                        tag_id=tag.id,
+                        source="user",
+                        status="accepted" if accepted else "rejected",
+                        score=None,
+                        model_id="",
+                        source_checksum="",
+                    )
                 )
-            )
 
     def review(self, photo_id: int, tag_id: int, accepted: bool) -> None:
         """Persist an explicit accepted or rejected tag decision."""

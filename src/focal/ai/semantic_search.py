@@ -17,13 +17,30 @@ from sqlalchemy import select, update
 
 from focal.ai.clustering import cosine, normalize
 from focal.ai.embeddings import EmbeddingProvider, SemanticConfig
-from focal.ai.explore import diversify, explore_queries, include_explore_vector
+from focal.ai.explore import (
+    diversify,
+    explore_queries,
+    include_explore_vector,
+    prompt_contrast,
+)
 from focal.ai.vector_index import SearchHit, VectorIndex, VectorRecord, check_cancel
 from focal.core.search import SearchFilters
 from focal.database.store import ImageEmbedding, Photo, Store
 from focal.services.tags import TagService
 
 log = logging.getLogger(__name__)
+_DOCUMENT_PROMPTS = (
+    "a scanned paper document with printed paragraphs",
+    "a photo of a receipt, invoice, or filled-out form",
+    "a photographed letter or page of handwritten notes",
+    "a screenshot of a text document or spreadsheet",
+)
+_OTHER_IMAGE_PROMPTS = (
+    "a camera photograph of people, objects, or scenery",
+    "a poster, greeting card, advertisement, or graphic with decorative text",
+    "a screenshot of a game or a social media feed",
+)
+_DOCUMENT_MARGIN = 0.03
 
 
 class SemanticService:
@@ -88,6 +105,7 @@ class SemanticService:
         config.validate()
         vocabulary = list(config.vocabulary)
         text_vectors: list[tuple[float, ...]] | None = None
+        text_contrast: tuple[float, ...] | None = None
         signature = config.tag_signature()
         done = errors = 0
         total, photos = self.store.photos_for_ai()
@@ -111,7 +129,12 @@ class SemanticService:
                             cached = len(vector) == old.dimensions
                         except (OSError, ValueError, TypeError):
                             cached = False
-                if cached and old is not None and old.tag_signature == signature:
+                if (
+                    cached
+                    and old is not None
+                    and old.tag_signature == signature
+                    and old.is_document is not None
+                ):
                     checked += 1
                     if checked % 50 == 0:
                         progress(f"Semantic: {checked} checked · {done} indexed · {errors} errors")
@@ -136,6 +159,21 @@ class SemanticService:
                 after = Path(photo.path).stat()
                 if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
                     raise OSError("Photo changed during semantic inference")
+                if text_contrast is None:
+                    with self.inference_lock:
+                        check_cancel(cancel)
+                        prompts = [*_DOCUMENT_PROMPTS, *_OTHER_IMAGE_PROMPTS]
+                        encoded = provider.encode_text(prompts)
+                    if len(encoded) != len(prompts):
+                        raise ValueError(
+                            "Text encoder returned the wrong number of document embeddings"
+                        )
+                    normalized = [normalize(item) for item in encoded]
+                    split = len(_DOCUMENT_PROMPTS)
+                    text_contrast = prompt_contrast(normalized[:split], normalized[split:])
+                if len(text_contrast) != len(vector):
+                    raise ValueError("Image and document embedding dimensions differ")
+                is_document = cosine(text_contrast, vector) > _DOCUMENT_MARGIN
                 suggestions = []
                 if config.auto_tags:
                     if text_vectors is None:
@@ -185,10 +223,12 @@ class SemanticService:
                                 digest=new_digest,
                                 dimensions=len(vector),
                                 tag_signature=signature,
+                                is_document=is_document,
                             )
                         )
                     elif row is not None:
                         row.tag_signature = signature
+                        row.is_document = is_document
                     # Only this model's unreviewed tags now represent the photo.
                     session.execute(
                         update(ImageEmbedding)

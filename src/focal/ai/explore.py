@@ -41,7 +41,7 @@ class ExploreResult:
     fallback_reason: str = ""
 
 
-def _contrast(
+def prompt_contrast(
     positive: list[tuple[float, ...]], negative: list[tuple[float, ...]]
 ) -> tuple[float, ...]:
     """Subtract the mean negative prompt embedding from the mean positive embedding."""
@@ -59,8 +59,10 @@ def explore_queries(provider: EmbeddingProvider) -> tuple[tuple[float, ...], tup
         raise ValueError("Text encoder returned the wrong number of Explore embeddings")
     appeal_end = len(_POSITIVE) + len(_NEGATIVE)
     text_end = appeal_end + len(_TEXT_HEAVY)
-    appeal = normalize(_contrast(vectors[: len(_POSITIVE)], vectors[len(_POSITIVE) : appeal_end]))
-    text = _contrast(vectors[appeal_end:text_end], vectors[text_end:])
+    appeal = normalize(
+        prompt_contrast(vectors[: len(_POSITIVE)], vectors[len(_POSITIVE) : appeal_end])
+    )
+    text = prompt_contrast(vectors[appeal_end:text_end], vectors[text_end:])
     if len(appeal) != len(text):
         raise ValueError("Text encoder returned incompatible Explore embedding dimensions")
     return appeal, text

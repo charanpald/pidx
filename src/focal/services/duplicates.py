@@ -169,6 +169,7 @@ class DuplicateService:
                             select(Photo)
                             .where(
                                 Photo.id > last_id,
+                                Photo.is_video.is_(False),
                                 Photo.missing.is_(False),
                                 Photo.trashed.is_(False),
                             )

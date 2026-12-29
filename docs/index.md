@@ -2,12 +2,14 @@
 title: pidx User Guide
 ---
 
-pidx is a private photo library for Linux. Add your existing photo folders, browse
-by date or place, organize photos into albums, and review duplicates. Your original
+pidx is a private photo and video library for Linux. Add your existing folders, browse
+by date or place, organize media into albums, and review duplicates. Your original
 files stay where they are, untouched.
 
 - [Install and open pidx](#install-and-open-pidx)
 - [Add and browse photos](#add-and-browse-photos)
+- [Play videos](#play-videos)
+- [Find document images](#find-document-images)
 - [Albums, Places, duplicates, and backups](LIBRARY.md)
 - [Search and suggested tags](SEARCH.md)
 - [Face recognition and People](FACES.md)
@@ -47,6 +49,23 @@ and TIFF are supported. RAW decoding is unavailable.
 
 Use **File → Rescan folders** to check for added, changed, or missing files. If you
 cancel indexing, completed entries remain available.
+
+## Play videos
+
+Install `ffmpeg` and `ffprobe` from your distribution and make them available on
+`PATH`. Add or rescan folders to index MP4, MOV, M4V, MKV, WebM, AVI, and MPEG clips.
+Videos appear in the library and in **Videos**, with a play badge on their thumbnails.
+Open a video and use **Play**, **Pause**, the seek bar, or **Mute**. Playback depends
+on the codecs available to Qt Multimedia. Face and semantic indexing process still images.
+
+## Find document images
+
+**Documents** collects image files such as photographed receipts, forms, and scanned
+pages. Right-click gallery images and choose **Mark as document** or **Exclude from
+Documents** to make a decision that survives reindexing. With the optional local
+semantic model enabled in **Search → Search & tag settings**, semantic indexing also
+looks for likely documents and reuses existing image embeddings where possible.
+Automatic results are estimates.
 
 ## Find photos
 

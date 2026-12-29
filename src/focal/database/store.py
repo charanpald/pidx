@@ -63,6 +63,7 @@ class Photo(Base):
     trash_emptied: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_video: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     metadata_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
@@ -155,6 +156,7 @@ class ImageEmbedding(Base):
     path: Mapped[str] = mapped_column(String)
     digest: Mapped[str] = mapped_column(String)
     dimensions: Mapped[int] = mapped_column(Integer)
+    is_document: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     tag_signature: Mapped[str] = mapped_column(String, default="")
 
 
@@ -314,7 +316,9 @@ class Store:
         """
         with self.session() as session:
             upper_id, total = session.execute(
-                select(func.max(Photo.id), func.count()).where(visible_photo())
+                select(func.max(Photo.id), func.count()).where(
+                    visible_photo(), Photo.is_video.is_(False)
+                )
             ).one()
 
         def pages() -> Iterator[Photo]:
@@ -323,7 +327,7 @@ class Store:
                 return
             statement = (
                 select(Photo)
-                .where(visible_photo(), Photo.id <= upper_id)
+                .where(visible_photo(), Photo.is_video.is_(False), Photo.id <= upper_id)
                 .order_by(Photo.capture.desc(), Photo.id)
             )
             last: Photo | None = None
@@ -417,6 +421,32 @@ class Store:
         if filters is None:
             return statement
         filters.validate()
+        if filters.videos_only:
+            statement = statement.where(Photo.is_video.is_(True))
+        if filters.documents_only:
+            document_tag = (
+                select(PhotoTag.status)
+                .join(Tag)
+                .where(PhotoTag.photo_id == Photo.id, Tag.key == "document")
+                .scalar_subquery()
+            )
+            likely_document = (
+                select(ImageEmbedding.photo_id)
+                .where(
+                    ImageEmbedding.photo_id == Photo.id,
+                    ImageEmbedding.source_checksum == Photo.checksum,
+                    ImageEmbedding.is_document.is_(True),
+                    ImageEmbedding.tag_signature != "",
+                )
+                .exists()
+            )
+            statement = statement.where(
+                Photo.is_video.is_(False),
+                or_(
+                    document_tag == "accepted",
+                    (func.coalesce(document_tag, "") != "rejected") & likely_document,
+                ),
+            )
         if filters.capture_prefix is not None:
             statement = statement.where(
                 Photo.capture.startswith(filters.capture_prefix, autoescape=True)

@@ -1,6 +1,6 @@
 # pidx
 
-pidx is a private photo library for Linux. Add the folders where you already keep your photos,
+pidx is a private photo and video library for Linux. Add the folders where you already keep your media,
 then browse them by date or place, organize them into albums, and review duplicates side by side.
 Your original files stay right where they are, untouched.
 

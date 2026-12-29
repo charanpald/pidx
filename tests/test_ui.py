@@ -64,7 +64,13 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
 
     # Assert
     assert thumbnail is not None and tooltip == thumbnail.path
-    assert menu_actions == ["Toggle favorite", "Add to album…", "Move to catalog Trash…"]
+    assert menu_actions == [
+        "Toggle favorite",
+        "Add to album…",
+        "Mark as document",
+        "Exclude from Documents",
+        "Move to catalog Trash…",
+    ]
     assert all("rating" not in label.text().casefold() for label in search_labels)
 
     # Act

@@ -39,6 +39,7 @@ from focal.core.job_journal import JobJournal
 from focal.core.jobs import Job
 from focal.core.monitor import LibraryMonitor
 from focal.core.scanner import ScanProgress, scan
+from focal.core.search import SearchFilters
 from focal.core.settings import AppConfig
 from focal.core.thumbnails import ensure_cache
 from focal.database.store import BackgroundJob, Store
@@ -147,6 +148,8 @@ class MainWindow(QMainWindow):
             "Trash": "trash",
             "Autotags": "tags",
             "Explore": "explore",
+            "Videos": "video",
+            "Documents": "document",
         }
         for name in self._section_icons:
             self.sidebar.addItem(name)
@@ -666,19 +669,32 @@ class MainWindow(QMainWindow):
         job.signals.indexing.connect(self.queue_explore_refresh)
 
     def queue_explore_refresh(self, phase: str, checked: int, total: int) -> None:
-        """Coalesce progress into periodic Explore refreshes throughout the index pass."""
+        """Coalesce progress into periodic refreshes of the open semantic gallery."""
         if (
             checked
-            and self.extra_section == "Explore"
+            and (self.extra_section == "Explore" or self.browsing_documents())
             and not self.explore_index_refresh.isActive()
         ):
             self.explore_index_refresh.start()
 
     def refresh_explore(self) -> None:
-        """Refresh an open Explore gallery when semantic settings or indexing change."""
+        """Refresh Explore or Documents after semantic settings or indexing change."""
         self.explore_index_refresh.stop()
-        if self.extra_section == "Explore" and not self.closing and not self.maintenance_mode:
+        if self.closing or self.maintenance_mode:
+            return
+        if self.extra_section == "Explore":
             self.explore_view.reload()
+        elif self.browsing_documents():
+            self.refresh()
+
+    def browsing_documents(self) -> bool:
+        """Report whether Documents owns the active library grid."""
+        return (
+            not self.extra_section
+            and not self.showing_people
+            and not self.showing_search
+            and self.gallery_title.text() == "Documents"
+        )
 
     def refresh_autotags(self) -> None:
         """Refresh the open automatic-tag view after semantic indexing commits changes."""
@@ -974,6 +990,7 @@ class MainWindow(QMainWindow):
         self.person_back.setVisible(True)
         self.model.sort_key = "capture"
         self.model.person_id = person_id
+        self.model.filters = None
         self.model.favorites = False
         self.refresh()
 
@@ -1015,6 +1032,11 @@ class MainWindow(QMainWindow):
         self.model.person_id = None
         self.gallery_title.setText(name)
         self.model.favorites = name == "Favorites"
+        self.model.filters = (
+            SearchFilters(videos_only=True)
+            if name == "Videos"
+            else SearchFilters(documents_only=True) if name == "Documents" else None
+        )
         self.model.sort_key = "imported" if name == "Recently Added" else "capture"
         self.refresh()
 
@@ -1052,7 +1074,11 @@ class MainWindow(QMainWindow):
         if self.extra_section:
             self.empty.setVisible(False)
             return
-        self.count_label.setText(f"{total:,} {'photo' if total == 1 else 'photos'}")
+        title = self.gallery_title.text()
+        label = {"Videos": "video", "Documents": "document", "All Photos": "item"}.get(
+            title, "photo"
+        )
+        self.count_label.setText(f"{total:,} {label}{'' if total == 1 else 's'}")
         browsing = not self.showing_people and not self.showing_search
         self.empty.setVisible(browsing and total == 0)
         self.grid.setVisible(browsing and total > 0)
@@ -1077,6 +1103,18 @@ class MainWindow(QMainWindow):
             if can_import
             else "Mark a photo as a favorite to find it here."
         )
+        if title == "Videos":
+            self.empty_title.setText("No videos yet")
+            self.empty_hint.setText(
+                "Add a folder with supported videos. Video indexing uses FFmpeg and ffprobe."
+            )
+        elif title == "Documents":
+            self.empty_title.setText("No documents yet")
+            self.empty_hint.setText(
+                "Right-click images to mark them as documents, or enable local semantic indexing "
+                "in Search & tag settings to find likely documents automatically."
+            )
+            self.empty_add.hide()
 
     def rescan_folders(self) -> None:
         """Load saved roots asynchronously and queue incremental reconciliation scans."""
@@ -1131,7 +1169,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(True)
         if detail.phase == "Discovering":
             self.progress.setRange(0, 0)
-            self.status.setText(f"Discovering photos… {detail.total:,} found")
+            self.status.setText(f"Discovering files… {detail.total:,} found")
         else:
             self.progress.setRange(0, max(detail.total, 1))
             self.progress.setValue(detail.completed)
@@ -1431,6 +1469,24 @@ class MainWindow(QMainWindow):
                 mutate(lambda ids: library.assign_album(ids, library.create_album(name)))
 
         menu.addAction("Add to album…", album)
+        if self.gallery_title.text() != "Videos":
+            tags = TagService(self.store)
+            menu.addAction(
+                "Mark as document",
+                lambda: mutate(
+                    lambda ids: tags.set_manual_tag(
+                        ids, "document", accepted=True, images_only=True
+                    )
+                ),
+            )
+            menu.addAction(
+                "Exclude from Documents",
+                lambda: mutate(
+                    lambda ids: tags.set_manual_tag(
+                        ids, "document", accepted=False, images_only=True
+                    )
+                ),
+            )
 
         def trash() -> None:
             """Move selected records into recoverable catalog Trash without deleting files."""

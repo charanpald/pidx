@@ -18,6 +18,7 @@ from sqlalchemy import Connection, select
 
 from focal.core.metadata import extra_metadata, gps_coordinates
 from focal.core.thumbnails import ensure_cache, save_thumbnail
+from focal.core.videos import VIDEO_EXTENSIONS, video_metadata, video_thumbnail
 from focal.database.store import Folder, Photo, Store
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ try:
     EXTENSIONS.update({".heic", ".heif"})
 except ImportError:
     pass
+EXTENSIONS.update(VIDEO_EXTENSIONS)
 
 
 @dataclass(frozen=True)
@@ -56,12 +58,12 @@ def capture_date(metadata: dict[str, str], mtime: float) -> str:
                 return captured.strftime("%Y:%m:%d %H:%M:%S")
             except ValueError:
                 continue
-    metadata["CaptureDateSource"] = "File modification time (no valid EXIF capture date)"
+    metadata["CaptureDateSource"] = "File modification time (no valid capture date)"
     return datetime.fromtimestamp(mtime).strftime("%Y:%m:%d %H:%M:%S")
 
 
 def inspect_image(path: Path, cache: Path) -> dict:
-    """Inspect one stable original and atomically create its oriented JPEG thumbnail.
+    """Inspect one stable image or video and atomically create its oriented JPEG thumbnail.
 
     Return catalog metadata including dimensions, checksum, capture time, and validated GPS.
     Raise ``OSError`` if source size or modification time changes during inspection.
@@ -73,6 +75,40 @@ def inspect_image(path: Path, cache: Path) -> dict:
             digest.update(block)
     checksum = digest.hexdigest()
     thumbnail = cache / f"{checksum}.jpg"
+    is_video = path.suffix.lower() in VIDEO_EXTENSIONS
+    if is_video:
+        width, height, metadata = video_metadata(path)
+        if not thumbnail.exists():
+            with video_thumbnail(path) as frame:
+                save_thumbnail(frame, thumbnail)
+        gps: dict = {}
+    else:
+        width, height, metadata, gps = inspect_still(path, thumbnail)
+        metadata.update(extra_metadata(path))
+    # Do not commit a mixed snapshot if a file changed while it was being read.
+    after = path.stat()
+    if (after.st_size, after.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
+        raise OSError("File changed during indexing; retry the scan")
+    captured = capture_date(metadata, stat.st_mtime)
+    latitude, longitude = gps_coordinates(gps, metadata)
+    return dict(
+        size=stat.st_size,
+        mtime_ns=stat.st_mtime_ns,
+        width=width,
+        height=height,
+        checksum=checksum,
+        thumbnail=str(thumbnail),
+        metadata_json=json.dumps(metadata),
+        capture=captured,
+        latitude=latitude,
+        longitude=longitude,
+        metadata_version=1,
+        is_video=is_video,
+    )
+
+
+def inspect_still(path: Path, thumbnail: Path) -> tuple[int, int, dict[str, str], dict]:
+    """Read original image dimensions and EXIF, generating a thumbnail when needed."""
     with Image.open(path) as source:
         exif = source.getexif()
         metadata = {ExifTags.TAGS.get(k, str(k)): str(v) for k, v in exif.items()}
@@ -96,26 +132,7 @@ def inspect_image(path: Path, cache: Path) -> dict:
             width, height = source.size
         if needs_thumbnail:
             save_thumbnail(source, thumbnail)
-    metadata.update(extra_metadata(path))
-    # Do not commit a mixed snapshot if a file changed while it was being read.
-    after = path.stat()
-    if (after.st_size, after.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
-        raise OSError("File changed during indexing; retry the scan")
-    captured = capture_date(metadata, stat.st_mtime)
-    latitude, longitude = gps_coordinates(gps, metadata)
-    return dict(
-        size=stat.st_size,
-        mtime_ns=stat.st_mtime_ns,
-        width=width,
-        height=height,
-        checksum=checksum,
-        thumbnail=str(thumbnail),
-        metadata_json=json.dumps(metadata),
-        capture=captured,
-        latitude=latitude,
-        longitude=longitude,
-        metadata_version=1,
-    )
+    return width, height, metadata, gps
 
 
 def _discovered_paths(

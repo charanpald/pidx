@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine
 
 from focal.database.store import Base
 
-REVISION = "0010_face_cover_pose"
+REVISION = "0011_media_documents"
 
 
 def upgrade_database(engine: Engine) -> None:
@@ -30,6 +30,7 @@ def upgrade_database(engine: Engine) -> None:
             "0007_hidden_people",
             "0008_empty_trash",
             "0009_remove_ratings",
+            "0010_face_cover_pose",
         ):
             raise RuntimeError(f"Unsupported database revision: {revision}")
         operations = Operations(context)
@@ -65,6 +66,7 @@ def upgrade_database(engine: Engine) -> None:
             Column("latitude", Float, nullable=True),
             Column("longitude", Float, nullable=True),
             Column("metadata_version", Integer, nullable=False, server_default="0"),
+            Column("is_video", Boolean, nullable=False, server_default="0"),
         ):
             if new_column.name not in columns:
                 operations.add_column("photos", new_column)
@@ -89,4 +91,12 @@ def upgrade_database(engine: Engine) -> None:
             column["name"] for column in inspect(connection).get_columns("faces")
         }:
             operations.add_column("faces", Column("cover_pose", Integer, nullable=True))
+        if "is_document" not in {
+            column["name"] for column in inspect(connection).get_columns("image_embeddings")
+        }:
+            operations.add_column("image_embeddings", Column("is_document", Boolean, nullable=True))
+        operations.execute(
+            "CREATE INDEX IF NOT EXISTS ix_photos_media_capture "
+            "ON photos (is_video, trashed, missing, capture DESC, id)"
+        )
         operations.execute(f"UPDATE alembic_version SET version_num='{REVISION}'")

@@ -25,6 +25,7 @@ from focal.database.store import Photo, Store
 PAGE_SIZE = 200
 MAX_PAGES = 8
 MAX_ICONS = 256
+VIDEO_ROLE = Qt.ItemDataRole.UserRole + 2
 FAVORITE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
@@ -127,7 +128,10 @@ class PhotoModel(QAbstractListModel):
         if photo is None:
             return "Loading…" if role == Qt.ItemDataRole.AccessibleTextRole else None
         if role == Qt.ItemDataRole.AccessibleTextRole:
-            return f"{photo.filename}, favorite" if photo.favorite else photo.filename
+            label = f"{photo.filename}, video" if photo.is_video else photo.filename
+            return f"{label}, favorite" if photo.favorite else label
+        if role == VIDEO_ROLE:
+            return photo.is_video
         if role == FAVORITE_ROLE:
             return photo.favorite
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -376,6 +380,20 @@ class PhotoDelegate(QStyledItemDelegate):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QtGui.QPen(outline, 1, Qt.PenStyle.DashLine))
             painter.drawRoundedRect(frame.adjusted(-4, -4, 4, 4), 11, 11)
+
+        if index.data(VIDEO_ROLE):
+            badge = QtCore.QRect(frame.left() + 6, frame.top() + 6, 24, 20)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor(18, 20, 19, 210))
+            painter.drawRoundedRect(badge, 4, 4)
+            painter.setBrush(Qt.GlobalColor.white)
+            painter.drawPolygon(
+                [
+                    QtCore.QPoint(badge.left() + 9, badge.top() + 5),
+                    QtCore.QPoint(badge.left() + 9, badge.bottom() - 4),
+                    QtCore.QPoint(badge.right() - 6, badge.center().y()),
+                ]
+            )
 
         if index.data(FAVORITE_ROLE):
             badge = QtCore.QRect(frame.right() - 24, frame.top() + 6, 20, 20)

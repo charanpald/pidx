@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from PySide6.QtGui import QImage
 
+from focal.core.videos import video_thumbnail
 from focal.database.store import Photo
 
 CACHE_MARKER = ".focal-thumbnail-cache"
@@ -58,9 +59,13 @@ def load_thumbnail(photo: Photo) -> QImage:
         current = Path(photo.path).stat()
         if current.st_size != photo.size or current.st_mtime_ns != photo.mtime_ns:
             raise OSError("Photo changed; rescan the library to update its thumbnail")
-        with Image.open(photo.path) as source:
-            source.draft("RGB", (512, 512))
-            save_thumbnail(ImageOps.exif_transpose(source), path)
+        if photo.is_video:
+            with video_thumbnail(Path(photo.path)) as frame:
+                save_thumbnail(frame, path)
+        else:
+            with Image.open(photo.path) as source:
+                source.draft("RGB", (512, 512))
+                save_thumbnail(ImageOps.exif_transpose(source), path)
         image = QImage(str(path))
     if not image.isNull():
         # Track actual access for cache eviction, without changing cache modification time.
