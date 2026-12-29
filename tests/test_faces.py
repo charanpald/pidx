@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -652,3 +653,43 @@ def test_people_examples_prefer_highest_scoring_current_face(
     # Assert
     assert people[0].example == second.thumbnail
     assert next(card for card in reviewed if card.id == person.id).example == first.thumbnail
+
+
+def test_people_cover_prefers_quality_within_the_group_recent_window(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """Pick a strong recent crop and keep ignored detections out of its recency calculation."""
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    person = service.people()[0]
+    old, preferred, latest, ignored = service.faces()
+    service.assign([face.id for face in (old, preferred, latest, ignored)], person.id)
+    service.ignore([ignored.id])
+    with store.session.begin() as session:
+        session.get_one(Photo, old.photo_id).capture = "2026:03:02 12:00:00"
+        session.get_one(Photo, preferred.photo_id).capture = "2026-04-15T12:00:00"
+        undated = session.get_one(Photo, latest.photo_id)
+        undated.capture = ""
+        undated.mtime_ns = int(datetime(2026, 6, 1, tzinfo=UTC).timestamp()) * 1_000_000_000
+        session.get_one(Photo, ignored.photo_id).capture = "2026:12:01 12:00:00"
+        for face, score in zip(
+            (old, preferred, latest, ignored), (0.99, 0.93, 0.72, 1.0), strict=True
+        ):
+            session.get_one(Face, face.id).score = score
+
+    # Act
+    shown = service.people()
+    reviewed = service.people(include_ignored=True)
+
+    # Assert
+    assert next(card for card in shown if card.id == person.id).example == preferred.thumbnail
+    assert next(card for card in reviewed if card.id == person.id).example == preferred.thumbnail
+
+    # Act
+    service.ignore([preferred.id])
+    shown = service.people()
+
+    # Assert
+    assert next(card for card in shown if card.id == person.id).example == latest.thumbnail

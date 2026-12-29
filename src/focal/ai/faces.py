@@ -36,6 +36,7 @@ from focal.database.store import (
 )
 
 log = logging.getLogger(__name__)
+FACE_COVER_WINDOW_DAYS = 90
 
 
 def visible_faces() -> tuple[ColumnElement[bool], ...]:
@@ -101,8 +102,8 @@ class FaceService:
     ) -> list[PersonCard]:
         """Page identities by non-ignored faces or distinct photos, with one example per group.
 
-        Prefer current, non-ignored crops with the highest detection score, breaking ties
-        by face size in the original and then detection ID. Ignored crops are available in review.
+        Prefer current, non-ignored crops within 90 days of the group's latest eligible crop.
+        Rank that window by detection confidence, original face size, and recency.
         """
         counted = Face.id if by_face_count else Face.photo_id.distinct()
         match_count = func.count(counted).filter(Face.ignored.is_(False), *visible_faces())
@@ -128,26 +129,25 @@ class FaceService:
             rows = list(session.execute(statement))
             if not rows:
                 return []
-            ranked = (
+            # Catalogs can contain EXIF-formatted dates, ISO dates, and older undated records.
+            capture_day = func.coalesce(
+                func.julianday(func.replace(func.substr(Photo.capture, 1, 10), ":", "-")),
+                func.julianday(Photo.mtime_ns / 1_000_000_000, "unixepoch", "start of day"),
+            )
+            candidates = (
                 select(
                     Face.person_id,
                     Face.thumbnail,
-                    func.row_number()
-                    .over(
-                        partition_by=Face.person_id,
-                        order_by=(
-                            Face.ignored,
-                            Face.score.desc(),
-                            (
-                                (Face.x2 - Face.x1)
-                                * (Face.y2 - Face.y1)
-                                * Photo.width
-                                * Photo.height
-                            ).desc(),
-                            Face.id,
-                        ),
-                    )
-                    .label("rank"),
+                    Face.id,
+                    Face.ignored,
+                    Face.score,
+                    ((Face.x2 - Face.x1) * (Face.y2 - Face.y1) * Photo.width * Photo.height).label(
+                        "face_area_pixels"
+                    ),
+                    capture_day.label("capture_day"),
+                    func.max(capture_day)
+                    .over(partition_by=(Face.person_id, Face.ignored))
+                    .label("latest_capture_day"),
                 )
                 .join(Photo, Photo.id == Face.photo_id)
                 .where(
@@ -157,8 +157,26 @@ class FaceService:
                 )
             )
             if not include_ignored:
-                ranked = ranked.where(Face.ignored.is_(False))
-            examples = ranked.subquery()
+                candidates = candidates.where(Face.ignored.is_(False))
+            covers = candidates.subquery().c
+            recent = covers.capture_day >= covers.latest_capture_day - FACE_COVER_WINDOW_DAYS
+            examples = select(
+                covers.person_id,
+                covers.thumbnail,
+                func.row_number()
+                .over(
+                    partition_by=covers.person_id,
+                    order_by=(
+                        covers.ignored,
+                        recent.desc(),
+                        covers.score.desc(),
+                        covers.face_area_pixels.desc(),
+                        covers.capture_day.desc(),
+                        covers.id,
+                    ),
+                )
+                .label("rank"),
+            ).subquery()
             crops = {
                 pid: crop
                 for pid, crop in session.execute(

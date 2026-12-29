@@ -109,7 +109,9 @@ group visible. Automatic suppression does not delete detections or modify origin
 ## Review and correct people
 
 The People gallery shows one representative crop per group, with the largest groups first.
-It prefers the highest-scoring current detection, using face size to break ties. Each card shows
+It chooses the highest-confidence crop within 90 days of the group's latest eligible photo,
+using face size and then capture date to break ties. Ignored faces are only considered in review
+when a group has no non-ignored crop. Each card shows
 the number of current, non-ignored faces. Hover over a card to see its person ID. The gallery
 and each group's face matches page through up to 100 items at a time. Double-click a group
 or select it and press **Enter** to open its faces in descending photo capture-date order.
