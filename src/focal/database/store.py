@@ -432,9 +432,11 @@ class Store:
             south, west, north, east = filters.geo_bounds
             statement = statement.where(
                 Photo.latitude.between(south, north),
-                Photo.longitude.between(west, east)
-                if west <= east
-                else or_(Photo.longitude >= west, Photo.longitude <= east),
+                (
+                    Photo.longitude.between(west, east)
+                    if west <= east
+                    else or_(Photo.longitude >= west, Photo.longitude <= east)
+                ),
             )
         if filters.similar_group is not None:
             with self.session() as session:

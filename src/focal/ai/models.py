@@ -181,7 +181,7 @@ class InsightFaceProvider:
         if len(boxes) and landmarks is None:
             raise ValueError("Detector must provide five facial landmarks for alignment")
         result = []
-        for box, points in zip(boxes, landmarks if landmarks is not None else []):
+        for box, points in zip(boxes, landmarks if landmarks is not None else [], strict=True):
             crop = norm_crop(pixels, landmark=points, image_size=self.recognizer.input_size[0])
             vector = self.recognizer.get_feat(crop).reshape(-1)
             result.append(

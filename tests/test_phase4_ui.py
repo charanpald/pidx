@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 from dataclasses import replace
+from functools import partial
+from operator import not_
 from pathlib import Path
 from typing import NoReturn
 
@@ -57,7 +59,7 @@ def test_all_phase_four_sections_are_enabled_and_browse(
         window.sidebar.setCurrentRow(index)
         view = window.extra_views[name]
         assert view.isVisible() and not window.grid.isVisible()
-        qtbot.waitUntil(lambda: not view.jobs)
+        qtbot.waitUntil(partial(not_, view.jobs))
         if name == "Explore":
             assert "Enable a local semantic model" in window.explore_view.status.text()
         if name == "Timeline":

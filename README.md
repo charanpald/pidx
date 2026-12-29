@@ -116,9 +116,10 @@ See [the library guide](docs/LIBRARY.md) for restoration and safety-snapshot rec
 ```sh
 QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
 .venv/bin/ruff check src tests packaging
-.venv/bin/ruff format --check src tests packaging
+.venv/bin/black --check src tests packaging
 .venv/bin/mypy src/focal tests packaging
 .venv/bin/python packaging/check_conventions.py
+.venv/bin/actionlint
 .venv/bin/python tests/benchmark_scan.py --count 1000
 .venv/bin/python tests/benchmark_semantic.py --count 1000 --dimensions 512
 ```

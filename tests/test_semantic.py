@@ -45,11 +45,11 @@ class FakeCLIP:
         """Encode the supplied concepts into deterministic test embeddings."""
         self.queries.extend(texts)
         return [
-            (2.0, 0.0, 0.0)
-            if "beach" in text.lower()
-            else (0.0, 2.0, 0.0)
-            if "mountain" in text.lower()
-            else (0.0, 0.0, 1.0)
+            (
+                (2.0, 0.0, 0.0)
+                if "beach" in text.lower()
+                else (0.0, 2.0, 0.0) if "mountain" in text.lower() else (0.0, 0.0, 1.0)
+            )
             for text in texts
         ]
 
@@ -579,9 +579,11 @@ class ExploreCLIP(FakeCLIP):
         """Map positive and negative aesthetic prompts to opposing directions."""
         self.queries.extend(texts)
         return [
-            (-1.0, 0.0)
-            if any(word in prompt for word in ("unremarkable", "poorly", "blurry"))
-            else (1.0, 0.0)
+            (
+                (-1.0, 0.0)
+                if any(word in prompt for word in ("unremarkable", "poorly", "blurry"))
+                else (1.0, 0.0)
+            )
             for prompt in texts
         ]
 

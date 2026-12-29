@@ -134,8 +134,10 @@ def _discovered_paths(
             rows = result.all()
         if not rows:
             return
-        for filename, version, thumbnail, size, mtime_ns, missing, trash_emptied in rows:
-            yield filename, version, thumbnail, size, mtime_ns, missing, trash_emptied
+        yield from (
+            (filename, version, thumbnail, size, mtime_ns, missing, trash_emptied)
+            for filename, version, thumbnail, size, mtime_ns, missing, trash_emptied in rows
+        )
         after = rows[-1][0]
 
 

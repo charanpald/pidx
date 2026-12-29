@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from functools import partial
+from operator import contains
 from pathlib import Path
 from typing import NoReturn
 
@@ -53,6 +55,7 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
 
     # Act
     qtbot.waitUntil(lambda: window.model.photo_at(0) is not None)
+    thumbnail = window.model.photo_at(0)
     index = window.model.index(0)
     tooltip = window.model.data(index, QtCore.Qt.ItemDataRole.ToolTipRole)
     QtCore.QTimer.singleShot(0, record_actions)
@@ -60,7 +63,7 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     search_labels = window.search_view.filters_group.findChildren(QtWidgets.QLabel)
 
     # Assert
-    assert tooltip == window.model.photos[0].path
+    assert thumbnail is not None and tooltip == thumbnail.path
     assert menu_actions == ["Toggle favorite", "Add to album…", "Move to catalog Trash…"]
     assert all("rating" not in label.text().casefold() for label in search_labels)
 
@@ -76,6 +79,7 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     assert library_order == "capture"
 
     # Act
+    qtbot.waitUntil(lambda: window.model.photo_at(0) is not None)
     viewer = PhotoViewer(window.model.photos[:], 0, store, window.pool, window)
     qtbot.addWidget(viewer)
     viewer.show()
@@ -706,7 +710,7 @@ def test_virtual_model_bounds_metadata_cache(qtbot: QtBot, tmp_path: Path) -> No
     # Act
     for page in range(11):
         model.photo_at(page * PAGE_SIZE)
-        qtbot.waitUntil(lambda: page in model.pages)
+        qtbot.waitUntil(partial(contains, model.pages, page))
 
     # Assert
     assert len(model.pages) == MAX_PAGES

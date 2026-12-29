@@ -98,10 +98,10 @@ class PhotoModel(QAbstractListModel):
         return list(dict.fromkeys(resolved[row] for row in rows if row in resolved))
 
     def rowCount(
-        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = QModelIndex()
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex | None = None
     ) -> int:
         """Return the full filtered row count independently of cached pages."""
-        return 0 if parent.isValid() else self.total
+        return 0 if parent is not None and parent.isValid() else self.total
 
     def photo_at(self, row: int) -> Photo | None:
         """Return a cached global row or request its metadata page asynchronously."""

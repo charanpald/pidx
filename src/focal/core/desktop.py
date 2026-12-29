@@ -36,7 +36,8 @@ def install_desktop(data_home: Path, command: list[str]) -> list[Path]:
     """Atomically install the explicitly requested per-user launcher and application icon."""
     targets = {
         data_home / "applications" / f"{APP_ID}.desktop": desktop_entry(command).encode(),
-        data_home / "icons/hicolor/scalable/apps/pidx.svg": files("focal")
+        data_home
+        / "icons/hicolor/scalable/apps/pidx.svg": files("focal")
         .joinpath("resources/pidx.svg")
         .read_bytes(),
     }

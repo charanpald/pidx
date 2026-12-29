@@ -278,8 +278,7 @@ class SettingsDialog(QDialog):
         footer.addWidget(self.buttons)
         layout.addLayout(footer)
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("saveSettings")
-        self.setStyleSheet(
-            """
+        self.setStyleSheet("""
             QLabel#settingsTitle { font-size: 24px; font-weight: 700; }
             QLabel[settingsHint="true"] { color: palette(placeholder-text); font-size: 12px; }
             QTabWidget::pane {
@@ -316,8 +315,7 @@ class SettingsDialog(QDialog):
                 border-color: palette(highlight); font-weight: 600;
             }
             QPushButton#saveSettings:focus:enabled { border-color: palette(highlighted-text); }
-            """
-        )
+            """)
         label_controls(self)
         self.reload()
 

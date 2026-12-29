@@ -135,9 +135,10 @@ the current development environment, so no Flatpak bundle or Flathub acceptance 
 ```sh
 QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
 .venv/bin/ruff check src tests packaging
-.venv/bin/ruff format --check src tests packaging
+.venv/bin/black --check src tests packaging
 .venv/bin/mypy src/focal tests packaging
 .venv/bin/python packaging/check_conventions.py
+.venv/bin/actionlint
 desktop-file-validate packaging/pidx.desktop
 QT_QPA_PLATFORM=offscreen .venv/bin/pidx --smoke-test
 .venv/bin/python tests/benchmark_catalog.py --count 100000

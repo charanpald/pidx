@@ -736,8 +736,7 @@ class MainWindow(QMainWindow):
         arrow_suffix = "-dark" if dark else ""
         up_arrow = Path(str(files("focal").joinpath(f"resources/spin-up{arrow_suffix}.svg")))
         down_arrow = Path(str(files("focal").joinpath(f"resources/spin-down{arrow_suffix}.svg")))
-        self.setStyleSheet(
-            f"""
+        self.setStyleSheet(f"""
             QMenuBar {{
                 background: palette(window);
                 border-bottom: 1px solid palette(mid);
@@ -948,8 +947,7 @@ class MainWindow(QMainWindow):
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
             QSplitter::handle {{ background: palette(mid); width: 1px; height: 1px; }}
-            """
-        )
+            """)
         for row, glyph in enumerate(self._section_icons.values()):
             self.sidebar.item(row).setIcon(ui_icon(glyph, palette))
         self.sidebar_toggle.setIcon(ui_icon("sidebar", palette))
@@ -1073,11 +1071,15 @@ class MainWindow(QMainWindow):
         self.empty_title.setText(
             "No favorite photos yet"
             if self.model.favorites
-            else "No photos for this person"
-            if self.model.person_id is not None
-            else "No recently added photos"
-            if self.model.sort_key == "imported"
-            else "Add a folder to start your library"
+            else (
+                "No photos for this person"
+                if self.model.person_id is not None
+                else (
+                    "No recently added photos"
+                    if self.model.sort_key == "imported"
+                    else "Add a folder to start your library"
+                )
+            )
         )
         can_import = not self.model.favorites and self.model.person_id is None
         self.empty_add.setVisible(can_import)

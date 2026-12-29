@@ -278,7 +278,7 @@ class VectorIndex:
                 scores, ids = self.loaded.search(np.asarray([query], dtype="float32"), size)
                 hits = [
                     SearchHit(int(pid), float(score))
-                    for score, pid in zip(scores[0], ids[0])
+                    for score, pid in zip(scores[0], ids[0], strict=True)
                     if pid >= 0 and (allowed is None or int(pid) in allowed)
                 ]
                 if len(hits) >= limit or size == self.loaded.ntotal:

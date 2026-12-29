@@ -377,9 +377,11 @@ class SearchView(QWidget):
             lambda result: self.show_index_status(
                 "Object indexing paused; completed photos are saved."
                 if job.cancel.is_set() and job.cancel.resume_on_restart
-                else "Indexing cancelled; completed photos are saved."
-                if result is None or job.cancel.is_set()
-                else f"Index complete: {result[0]} photos processed, {result[1]} errors. Browse matches in Autotags."
+                else (
+                    "Indexing cancelled; completed photos are saved."
+                    if result is None or job.cancel.is_set()
+                    else f"Index complete: {result[0]} photos processed, {result[1]} errors. Browse matches in Autotags."
+                )
             )
         )
         self.status.setText("Loading the local model / indexing images…")
@@ -530,9 +532,11 @@ class SearchView(QWidget):
                 + (
                     "From photos indexed so far. Results update as indexing continues."
                     if query and updating
-                    else "Ranked by cosine similarity; relevance estimates, not proof of contents."
-                    if query
-                    else "Metadata filters only; no model inference used."
+                    else (
+                        "Ranked by cosine similarity; relevance estimates, not proof of contents."
+                        if query
+                        else "Metadata filters only; no model inference used."
+                    )
                 )
             )
 

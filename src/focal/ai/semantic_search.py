@@ -153,7 +153,7 @@ class SemanticService:
                     suggestions = sorted(
                         (
                             (name, cosine(vector, item))
-                            for name, item in zip(vocabulary, text_vectors)
+                            for name, item in zip(vocabulary, text_vectors, strict=True)
                         ),
                         key=lambda pair: (-pair[1], pair[0]),
                     )

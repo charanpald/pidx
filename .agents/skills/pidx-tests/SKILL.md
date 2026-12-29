@@ -14,12 +14,15 @@ Run these in order after meaningful changes:
 ```bash
 QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
 .venv/bin/ruff check src tests packaging
-.venv/bin/ruff format --check src tests packaging
+.venv/bin/black --check src tests packaging
 .venv/bin/mypy src/focal tests packaging
 .venv/bin/python packaging/check_conventions.py
+.venv/bin/python -m pip check
+.venv/bin/actionlint
 ```
 
 Never claim a check passed unless it was executed.
+See `AGENTS.md` for the scoped mutmut and branch coverage workflow.
 
 ## Test structure
 

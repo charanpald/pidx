@@ -13,7 +13,7 @@ import uuid
 import zipfile
 from collections.abc import Callable
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import select
@@ -157,7 +157,7 @@ class BackupService:
                     json.dumps(
                         dict(
                             format=1,
-                            created=datetime.now(timezone.utc).isoformat(),
+                            created=datetime.now(UTC).isoformat(),
                             files=files,
                             paths=mapping,
                         ),

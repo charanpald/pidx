@@ -80,7 +80,7 @@ def check_file(path: Path) -> list[str]:
             errors.append(f"{path}:{node.lineno}: add an Assert phase to {node.name}")
         action_seen = False
         for (line, phase), following in zip(
-            phases, [*phases[1:], ((node.end_lineno or 0) + 1, "End")]
+            phases, [*phases[1:], ((node.end_lineno or 0) + 1, "End")], strict=True
         ):
             if phase == "Arrange":
                 action_seen = False

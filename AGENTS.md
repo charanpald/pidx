@@ -20,13 +20,41 @@ img is a local, non-destructive Linux Qt desktop application. Read PLAN.md befor
 ```
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/img
+.venv/bin/pidx
 QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
 .venv/bin/ruff check src tests packaging
-.venv/bin/ruff format --check src tests packaging
+.venv/bin/black --check src tests packaging
 .venv/bin/mypy src/focal tests packaging
 .venv/bin/python packaging/check_conventions.py
+.venv/bin/python -m pip check
+.venv/bin/actionlint
 ```
+
+Format Python with `.venv/bin/black src tests packaging`. Ruff checks imports, lint, docstrings,
+annotations, bug patterns, Python upgrades, and selected unsafe execution patterns. Use actionlint
+to validate GitHub Actions workflows and `pip check` to verify installed dependency compatibility.
+
+### Mutation testing and branch coverage
+
+```
+.venv/bin/pip install -e '.[dev,mutation]'
+(
+  pidx_check_xdg=$(mktemp -d)
+  export XDG_CONFIG_HOME="$pidx_check_xdg/config" XDG_DATA_HOME="$pidx_check_xdg/data"
+  export XDG_CACHE_HOME="$pidx_check_xdg/cache" QT_QPA_PLATFORM=offscreen
+  .venv/bin/mutmut run --max-children 2
+  .venv/bin/coverage run --branch --source=focal -m pytest -q
+)
+.venv/bin/mutmut results
+.venv/bin/coverage report -m
+```
+
+The configured mutation run covers metadata extraction and structured search validation with
+synthetic tests. Run it for changes to those paths and review surviving mutants for meaningful
+test gaps with `mutmut show` and a mutant ID. Extend `only_mutate` and the pytest selection in
+`pyproject.toml` when analyzing other code. Use isolated XDG storage for local mutation and coverage
+runs. CI runs the scoped mutation job on manual dispatch and reports the results for review.
+Keep generated `mutants/` and coverage files out of commits.
 
 Use Python 3.12+. Add migrations when schema changes.
 Test meaningful changes with synthetic data; tests must not require models or downloads.
@@ -141,7 +169,7 @@ Update docstrings and annotations when behavior or signatures change.
   earlier state. Exception tests may use `# Act / Assert` with `pytest.raises`. Put worker/widget
   teardown under `# Cleanup`. Do not relabel setup or empty comments as an action. Prefer splitting
   independent scenarios or parameterizing them rather than accumulating unrelated behavior.
-- Run Ruff documentation/annotation checks, mypy across all three directories, and
+- Run Ruff documentation/annotation checks, Black, mypy across all three directories, and
   `packaging/check_conventions.py` (which includes private/nested definitions and AAA coverage),
   followed by the relevant tests. Keep these checks enabled in CI.
 

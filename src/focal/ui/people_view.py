@@ -497,10 +497,12 @@ class PeopleView(QWidget):
             lambda result: self.set_status(
                 "Face indexing paused; completed work is saved."
                 if job.cancel.is_set() and job.cancel.resume_on_restart
-                else "Cancelled before face processing started."
-                if result is None
-                else f"{'Cancelled' if job.cancel.is_set() else 'Complete'}: {result[0]} photos indexed, "
-                f"{result[1]} errors, {result[2]} faces grouped. Review suggested matches."
+                else (
+                    "Cancelled before face processing started."
+                    if result is None
+                    else f"{'Cancelled' if job.cancel.is_set() else 'Complete'}: {result[0]} photos indexed, "
+                    f"{result[1]} errors, {result[2]} faces grouped. Review suggested matches."
+                )
             )
         )
 
@@ -736,17 +738,19 @@ class PeopleView(QWidget):
             cards, images = result
             self.prev_faces.setEnabled(offset > 0)
             self.next_faces.setEnabled(len(cards) > LIMIT)
-            for card, image in zip(cards[:LIMIT], images):
+            for card, image in zip(cards[:LIMIT], images, strict=True):
                 state = (
                     "Ignored"
                     if card.ignored
-                    else "Hidden person"
-                    if person.hidden
-                    else "Below minimum"
-                    if card.auto_ignored
-                    else "Confirmed"
-                    if card.locked
-                    else "Suggested"
+                    else (
+                        "Hidden person"
+                        if person.hidden
+                        else (
+                            "Below minimum"
+                            if card.auto_ignored
+                            else "Confirmed" if card.locked else "Suggested"
+                        )
+                    )
                 )
                 item = QListWidgetItem(
                     QIcon(QPixmap.fromImage(image)), f"{state}\nPhoto {card.photo_id}"

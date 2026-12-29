@@ -23,9 +23,12 @@ jobs:
       - run: python -m pip install -c packaging/constraints-release.txt -e '.[dev,release]'
       - run: pytest -q
       - run: ruff check src tests packaging
-      - run: ruff format --check src tests packaging
+      - run: black --check src tests packaging
       - run: mypy src/focal tests packaging
       - run: python packaging/check_conventions.py
+      - run: python -m pip check
+      - if: matrix.python == '3.12'
+        run: actionlint
       - run: desktop-file-validate packaging/pidx.desktop
       - run: pidx --smoke-test
       - run: python packaging/release.py
@@ -33,6 +36,21 @@ jobs:
         with:
           name: python-dist-${{ matrix.python }}
           path: dist/
+  mutation:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0
+      - run: python -m pip install -c packaging/constraints-release.txt -e '.[dev,mutation]'
+      - run: mutmut run --max-children 2
+      - run: mutmut results
   appdir:
     runs-on: ubuntu-24.04
     env:

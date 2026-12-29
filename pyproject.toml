@@ -13,7 +13,8 @@ classifiers = ["Operating System :: POSIX :: Linux", "Topic :: Multimedia :: Gra
 requires-python = ">=3.12"
 dependencies = ["PySide6>=6.8", "SQLAlchemy>=2.0", "Pillow>=11", "alembic>=1.14"]
 [project.optional-dependencies]
-dev = ["pytest", "pytest-qt", "ruff", "mypy"]
+dev = ["pytest", "pytest-qt", "ruff", "mypy", "black==26.12.0", "actionlint-py==1.7.12.25"]
+mutation = ["mutmut==3.10.0"]
 release = ["build>=1.2,<2", "pyinstaller>=6.15,<7"]
 heif = ["pillow-heif"]
 faces = ["insightface>=0.7.3,<3", "onnxruntime>=1.20", "opencv-python>=4.10", "numpy>=1.26"]
@@ -26,18 +27,37 @@ focal = "focal.main:main"
 where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
+target-version = "py312"
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+required-version = "26.12.0"
+
 [tool.mypy]
+python_version = "3.12"
 ignore_missing_imports = true
 check_untyped_defs = true
 disallow_untyped_defs = true
 
 [tool.ruff.lint]
 select = [
-  "E4", "E7", "E9", "F", "I",
+  "E4", "E7", "E9", "F", "I", "B", "UP",
+  "S102", "S307", "S506", "S602", "S604",
   "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107",
   "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206",
+]
+
+[tool.mutmut]
+source_paths = ["src"]
+only_mutate = ["src/focal/core/metadata.py", "src/focal/core/search.py"]
+pytest_add_cli_args_test_selection = [
+  "tests/test_metadata_validation.py",
+  "tests/test_library.py::test_gps_coordinates_and_place_filter",
+  "tests/test_semantic.py::test_empty_catalog_and_date_filter_boundaries",
 ]
 
 [tool.setuptools.package-data]
