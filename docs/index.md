@@ -36,7 +36,7 @@ and TIFF are supported. RAW decoding is unavailable.
 
 ## Add and browse photos
 
-1. Click **Add folder** or drop a directory into the window. Photos appear as
+1. Choose **File → Add folder…** or drop a directory into the window. Photos appear as
    pidx indexes them in the background.
 2. Double-click a photo or press **Enter** to open it in the main window. Use the arrow
    keys to move between photos, the mouse wheel to zoom, and dragging to pan.
@@ -45,7 +45,7 @@ and TIFF are supported. RAW decoding is unavailable.
 3. Right-click selected photos in the grid to toggle favorites, add them
    to albums, or move them to catalog Trash. Restore them from **Trash**.
 
-Use **Rescan folders** to check for added, changed, or missing files. If you
+Use **File → Rescan folders** to check for added, changed, or missing files. If you
 cancel indexing, completed entries remain available.
 
 ## Find photos

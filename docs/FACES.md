@@ -177,9 +177,9 @@ assignments. Rescan folders before running faces after modifying original files.
 
 Cancellation stops between photos/candidates; one ongoing model load or inference must finish first.
 Completed per-photo transactions survive cancellation or restart. Interrupted local indexing jobs
-resume while a compatible model is enabled and indexing is active. Use **Pause AI indexing** in
-the main toolbar to pause both face and object indexing after the current inference. Your pause
-setting survives restart. **Resume AI indexing** continues from completed work. Use **Settings → People → Find faces**
+resume while a compatible model is enabled and indexing is active. Use **File → Pause AI indexing**
+to pause both face and object indexing after the current inference. Your pause setting survives
+restart. **File → Resume AI indexing** continues from completed work. Use **Settings → People → Find faces**
 or **Settings → Jobs** to retry a failed or explicitly cancelled job. Use **Cancel face indexing** in **Settings → People** to stop a running face job.
 Model downloads never automatically resume. See
 [the library guide](LIBRARY.md) for monitoring, catalog Trash and protected backups.

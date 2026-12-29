@@ -138,9 +138,9 @@ Indexing commits one photo at a time, verifies source checksums/stat snapshots, 
 embedding assets and skips unchanged images. Cancellation stops between operations; a running model
 load or inference has to finish. Completed work is reusable after restarting. Failed photos retry on
 Index library. Enabled semantic indexing runs in the background on startup, after saving Search & tag settings,
-and after successful folder scans. **Pause AI indexing** in the main toolbar pauses both face and
+and after successful folder scans. **File → Pause AI indexing** pauses both face and
 object indexing after the current inference and remembers your choice across restarts. Choose
-**Resume AI indexing** to pick up from completed work.
+**File → Resume AI indexing** to pick up from completed work.
 
 The persistent FAISS `IndexIDMap2(IndexFlatIP)` stores unit-normalized float32 vectors and photo IDs.
 A JSONL representation supports recovery and the no-FAISS fallback. Generation manifests pin model ID,

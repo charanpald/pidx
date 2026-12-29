@@ -44,14 +44,16 @@ uses the optional Pillow codec when the Qt image plugin is unavailable. JPEG, PN
 implemented. Basic photo browsing requires no model weights. No account, root permission or runtime network connection is needed.
 Install dependencies on a connected machine first; use pip wheel bundles for offline installation.
 
-Click **Add folder** or drop a directory into the window. Use **Rescan folders** to reconcile new, modified and missing files. The main toolbar search is
-literal filename matching; the Search sidebar provides semantic and structured search. Double-click or press Enter to open a photo in the main window. Click **Back** to return to the gallery. The wheel zooms, dragging pans,
+Choose **File → Add folder…** or drop a directory into the window. Use **File → Rescan folders**
+to reconcile new, modified and missing files. **Search** in the sidebar provides semantic and
+structured search. Double-click or press Enter to open a photo in the main window. Click **Back**
+to return to the gallery. The wheel zooms, dragging pans,
 and arrow keys navigate all matching photos, including unloaded pages. Click **Full screen** or press
 F11 to toggle full screen. Escape returns to the windowed viewer. Right-click an open photo to
 toggle its favorite status, copy its file path, view its file properties and EXIF, open it in an
 external editor or reveal it in the file manager. Rotation affects the view only.
 Right-click a gallery thumbnail for favorites, album membership and catalog Trash actions.
-Choose **System**, **Light** or **Dark** in **Settings → Appearance**. Folders are monitored by
+Choose **System**, **Light** or **Dark** in **File → Settings → Appearance**. Folders are monitored by
 default, with periodic reconciliation. Discovery and indexing run in the background with a progress
 bar. Cancel indexing stops after the current file; completed records remain usable.
 
@@ -61,7 +63,8 @@ Run `.venv/bin/pidx --install-desktop` to add a per-user application-menu launch
 icon and an absolute executable path. `--version` prints the version; `--smoke-test` checks startup in
 temporary storage. **File**, **View** and **Help** menus expose keyboard shortcuts and About information.
 Use Ctrl+O to add folders, Ctrl+F to open Search, Ctrl+, for settings and F1 for keyboard help. The
-Places view supports keyboard navigation and searching by city, town or region. Use the sidebar button or F9 to hide or show library navigation. pidx remembers your choice.
+Places view supports keyboard navigation and searching by city, town or region. Use **View → Show
+sidebar** or F9 to toggle library navigation. pidx remembers your choice.
 
 Wheel/source and Linux AppDir/AppImage build scripts, tested base dependency constraints, an offline
 Flatpak recipe and CI are included. The base standalone build omits optional AI libraries; use the

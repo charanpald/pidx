@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QThreadPool
-from PySide6.QtWidgets import QInputDialog
+from PySide6.QtWidgets import QInputDialog, QMenu
 from pytestqt.qtbot import QtBot
 from sqlalchemy.orm import Session
 from test_core import dataset
@@ -252,11 +252,20 @@ def test_main_search_navigation_and_settings_preserve_view(
     from focal.ui.main_window import MainWindow
 
     monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: None)
-    monkeypatch.setattr(MainWindow, "settings_dialog", lambda self: None)
+    opened_settings: list[MainWindow] = []
+
+    def open_settings(window: MainWindow) -> None:
+        """Record the invocation of Settings without opening a modal dialog."""
+        opened_settings.append(window)
+
+    monkeypatch.setattr(MainWindow, "settings_dialog", open_settings)
     window = MainWindow(Store(tmp_path / "db"), tmp_path / "cache")
     qtbot.addWidget(window)
     window.show()
     names = [window.sidebar.item(i).text() for i in range(window.sidebar.count())]
+    file_menu = window.menuBar().actions()[0].menu()
+    assert isinstance(file_menu, QMenu)
+    settings = next(action for action in file_menu.actions() if action.text() == "&Settings…")
 
     # Act
     window.sidebar.setCurrentRow(names.index("Search"))
@@ -265,10 +274,12 @@ def test_main_search_navigation_and_settings_preserve_view(
     assert window.showing_search and window.search_view.isVisible()
 
     # Act
-    window.sidebar.setCurrentRow(names.index("Settings"))
+    settings.trigger()
     qtbot.waitUntil(lambda: not window.tasks)
 
     # Assert
+    assert "Settings" not in names
+    assert opened_settings == [window]
     assert window.showing_search and window.search_view.isVisible()
 
     # Act

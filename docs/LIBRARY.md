@@ -71,7 +71,7 @@ monitoring, startup or durable-job recovery.
 Monitoring is enabled by default. Directory events are debounced, with up to 2,048 directory watches.
 A periodic scan (default five minutes) and startup reconciliation cover missed events, changed file
 contents and watch-limit failures. Scans prune pidx data/cache directories and symlinks. Use
-**Rescan folders** for immediate reconciliation. Removing a folder in **Settings → Library folders**
+**File → Rescan folders** for immediate reconciliation. Removing a folder in **Settings → Library folders**
 stops its watch and future periodic rescans, retaining already cataloged photos and organization.
 
 An unambiguous move within the same scanned root preserves the photo ID and its favorites,

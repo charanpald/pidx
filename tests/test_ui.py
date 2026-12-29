@@ -375,13 +375,16 @@ def test_sidebar_toggle_preserves_current_view(qtbot: QtBot, tmp_path: Path) -> 
     window.sidebar.setCurrentRow(3)
     window.activateWindow()
     qtbot.waitUntil(window.isActiveWindow)
+    view_menu = window.menuBar().actions()[1].menu()
+    file_menu = window.menuBar().actions()[0].menu()
 
     # Act
-    window.sidebar_toggle.click()
+    window.sidebar_action.trigger()
 
     # Assert
+    assert isinstance(view_menu, QtWidgets.QMenu) and window.sidebar_action in view_menu.actions()
+    assert isinstance(file_menu, QtWidgets.QMenu) and window.pause_ai in file_menu.actions()
     assert window.sidebar_panel.isHidden()
-    assert window.sidebar_toggle.text() == "Show sidebar"
     assert not window.sidebar_action.isChecked()
     assert window.showing_search
     assert window.settings.value("sidebar_visible", type=bool) is False
@@ -617,10 +620,17 @@ def test_add_folder_from_favorites_shows_imported_photos(
         return str(root)
 
     monkeypatch.setattr(QtWidgets.QFileDialog, "getExistingDirectory", choose_directory)
+    file_menu = window.menuBar().actions()[0].menu()
+    assert isinstance(file_menu, QtWidgets.QMenu)
+    add_folder = next(
+        action
+        for action in file_menu.actions()
+        if action.shortcut() == QtGui.QKeySequence("Ctrl+O")
+    )
 
     try:
         # Act
-        window.add.click()
+        add_folder.trigger()
         qtbot.waitUntil(
             lambda: "Scan complete" in window.status.text() and not window.model.fetching
         )
@@ -643,9 +653,12 @@ def test_import_and_rescan_end_to_end(qtbot: QtBot, tmp_path: Path) -> None:
     nested = root / "nested"
     dataset(nested, 3)
     store = Store(tmp_path / "library.sqlite")
-    window = MainWindow(store, tmp_path / "cache")
+    window = MainWindow(store, tmp_path / "cache", AppConfig(monitoring=False))
     qtbot.addWidget(window)
     window.show()
+    file_menu = window.menuBar().actions()[0].menu()
+    assert isinstance(file_menu, QtWidgets.QMenu)
+    rescan = next(action for action in file_menu.actions() if action.text() == "&Rescan folders")
 
     # Act
     window.import_folder(root)
@@ -659,7 +672,7 @@ def test_import_and_rescan_end_to_end(qtbot: QtBot, tmp_path: Path) -> None:
     (nested / "image-0.jpg").unlink()
 
     # Act
-    window.rescan_folders()
+    rescan.trigger()
     qtbot.waitUntil(lambda: window.model.total == 2, timeout=5000)
 
     # Assert

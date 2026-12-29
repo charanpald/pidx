@@ -147,7 +147,6 @@ class MainWindow(QMainWindow):
             "Trash": "trash",
             "Autotags": "tags",
             "Explore": "explore",
-            "Settings": "settings",
         }
         for name in self._section_icons:
             self.sidebar.addItem(name)
@@ -158,24 +157,8 @@ class MainWindow(QMainWindow):
         content = QVBoxLayout(main_pane)
         content.setContentsMargins(24, 16, 24, 12)
         content.setSpacing(12)
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-        self.sidebar_toggle = QPushButton("Hide sidebar")
-        self.sidebar_toggle.setToolTip("Toggle the library sidebar (F9)")
-        toolbar.addWidget(self.sidebar_toggle)
-        self.pause_ai = QPushButton()
-        self.pause_ai.setToolTip("Pause or resume background face and object indexing")
-        self.pause_ai.clicked.connect(self.toggle_ai_indexing)
-        toolbar.addWidget(self.pause_ai)
-        toolbar.addStretch()
-        self.add = QPushButton("Add folder")
-        self.add.setObjectName("addFolder")
-        self.add.clicked.connect(self.choose_folder)
-        toolbar.addWidget(self.add)
-        self.rescan = QPushButton("Rescan folders")
-        self.rescan.clicked.connect(self.rescan_folders)
-        toolbar.addWidget(self.rescan)
-        content.addLayout(toolbar)
+        self.pause_ai = QAction(self)
+        self.pause_ai.triggered.connect(self.toggle_ai_indexing)
         self.gallery_header = QWidget()
         heading = QVBoxLayout(self.gallery_header)
         heading.setContentsMargins(2, 4, 2, 2)
@@ -351,6 +334,8 @@ class MainWindow(QMainWindow):
             menu.addAction(item)
 
         action(file_menu, "Add &folder…", "Ctrl+O", self.choose_folder)
+        action(file_menu, "&Rescan folders", "", self.rescan_folders)
+        file_menu.addAction(self.pause_ai)
         action(file_menu, "&Settings…", "Ctrl+,", self.settings_dialog)
         action(file_menu, "&Quit", "Ctrl+Q", self.close)
         self.sidebar_action = QAction("Show &sidebar", self)
@@ -361,7 +346,6 @@ class MainWindow(QMainWindow):
         self.sidebar_action.setChecked(visible)
         self.set_sidebar_visible(visible, remember=False)
         self.sidebar_action.toggled.connect(self.set_sidebar_visible)
-        self.sidebar_toggle.clicked.connect(self.sidebar_action.toggle)
         action(view_menu, "Focus &search", "Ctrl+F", self.focus_search)
         action(view_menu, "All Photos", "Alt+1", lambda: self.sidebar.setCurrentRow(0))
         action(view_menu, "People", "Alt+2", lambda: self.sidebar.setCurrentRow(2))
@@ -404,11 +388,8 @@ class MainWindow(QMainWindow):
     def set_sidebar_visible(self, visible: bool, *, remember: bool = True) -> None:
         """Restore or hide navigation without changing the active library view."""
         if not visible and self.sidebar.hasFocus():
-            self.sidebar_toggle.setFocus()
+            (self.grid if self.grid.isVisible() else self.menuBar()).setFocus()
         self.sidebar_panel.setVisible(visible)
-        label = "Hide sidebar" if visible else "Show sidebar"
-        self.sidebar_toggle.setText(label)
-        self.sidebar_toggle.setAccessibleName(label)
         if remember:
             self.settings.setValue("sidebar_visible", visible)
 
@@ -451,7 +432,7 @@ class MainWindow(QMainWindow):
         self.run_task(job)
 
     def apply_ai_pause(self) -> None:
-        """Reflect the persistent pause setting in both indexing workers and the toolbar."""
+        """Reflect the persistent pause setting in both indexing workers and the File menu."""
         self.people_view.set_index_paused(self.ai_paused)
         self.search_view.set_index_paused(self.ai_paused)
         self.pause_ai.setText("Resume AI indexing" if self.ai_paused else "Pause AI indexing")
@@ -963,11 +944,8 @@ class MainWindow(QMainWindow):
             """)
         for row, glyph in enumerate(self._section_icons.values()):
             self.sidebar.item(row).setIcon(ui_icon(glyph, palette))
-        self.sidebar_toggle.setIcon(ui_icon("sidebar", palette))
-        self.add.setIcon(ui_icon("add", palette, accent=True))
-        self.empty_add.setIcon(self.add.icon())
+        self.empty_add.setIcon(ui_icon("add", palette, accent=True))
         self.empty_icon.setPixmap(ui_icon("photos", palette).pixmap(QtCore.QSize(34, 34)))
-        self.rescan.setIcon(ui_icon("refresh", palette))
         self.person_back.setIcon(ui_icon("back", palette))
 
     def show_people(self) -> None:
@@ -1001,9 +979,6 @@ class MainWindow(QMainWindow):
 
     def section(self, name: str) -> None:
         """Activate the requested sidebar view while preserving its appropriate controls."""
-        if name == "Settings":
-            self.settings_dialog()
-            return
         self.extra_section = name if name in self.extra_views else ""
         self.gallery_header.setVisible(not self.extra_section and name not in ("People", "Search"))
         for key, view in self.extra_views.items():

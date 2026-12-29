@@ -321,7 +321,7 @@ passed version, isolated startup and desktop-entry checks, and its SHA-256 was v
 - [x] Theme-aware icons for library navigation, folder actions and viewer controls.
 - [x] Refined sidebar, clearer Add folder action, and a centered empty-library state.
 - [x] Caption-free photo tiles with compact row spacing, with filenames in tooltips and accessible names.
-- [x] Main toolbar limited to folder actions. Library browsing uses capture order, with import order
+- [x] File menu contains folder actions. Library browsing uses capture order, with import order
   in Recently Added. The dedicated Search view remains available.
 
 ## Gallery visual polish
@@ -365,7 +365,7 @@ in older catalogs. New catalogs omit the rating column. Older backups remain res
 ## Background AI indexing
 
 Enabled face and object models index automatically on startup, after successful scans and after
-saving model settings. The toolbar's Pause AI indexing control stops both pipelines at their next
+saving model settings. The File menu's Pause AI indexing action stops both pipelines at their next
 cancellation checkpoint and retains completed work. The pause persists across restarts. Resume AI
 indexing recovers queued local jobs and runs incremental indexing for enabled models.
 Both passes process photos in descending capture order using bounded catalog pages. Face and
@@ -378,8 +378,8 @@ photo checks. Model preparation, face grouping and vector-index builds show acti
 ## Viewer and navigation controls
 
 - [x] Full-screen photo viewer with F11 and Escape support.
-- [x] Collapsible library sidebar with a saved visibility preference.
-- [x] Settings dialog with grouped controls and palette-aware styling.
+- [x] Collapsible library sidebar controlled from the View menu with a saved visibility preference.
+- [x] Settings dialog in the File menu with grouped controls and palette-aware styling.
 - [x] Settings → Appearance offers persistent System, Light and Dark themes.
 - [x] Right-click the open photo for favorite, file path and view controls, plus person renaming on a face.
 

@@ -262,7 +262,7 @@ class SearchView(QWidget):
                 + ", ".join(self.missing)
             )
         elif self.index_paused and self.config.enabled:
-            index_status = "AI indexing is paused. Choose Resume AI indexing in the toolbar."
+            index_status = "AI indexing is paused. Choose File → Resume AI indexing."
         elif self.index_job is not None and not index_status:
             index_status = "Indexing photos with the local semantic model…"
         self.indexControlsChanged.emit(configure, index, index_status)

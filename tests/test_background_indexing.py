@@ -130,7 +130,7 @@ def test_indexing_starts_automatically_and_resumes_after_restart(
     assert window.object_progress.bar.maximum() == 8
 
     # Act
-    window.pause_ai.click()
+    window.pause_ai.trigger()
     qtbot.waitUntil(
         lambda: window.people_view.running is None and window.search_view.index_job is None
     )
@@ -161,7 +161,7 @@ def test_indexing_starts_automatically_and_resumes_after_restart(
     assert restarted.search_view.index_job is None
 
     # Act
-    restarted.pause_ai.click()
+    restarted.pause_ai.trigger()
     qtbot.waitUntil(lambda: not restarted.ai_recovering and not restarted.busy(), timeout=5000)
     completed = {row.kind: row.id for row in journal.history() if row.state == "complete"}
 
