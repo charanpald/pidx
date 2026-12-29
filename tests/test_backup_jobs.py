@@ -55,9 +55,13 @@ def test_backup_restore_remaps_assets_and_keeps_originals(tmp_path: Path) -> Non
     library = LibraryService(store)
     photo = store.page()[0]
     library.favorite([photo.id])
-    library.rating([photo.id], 5)
     library.assign_album([photo.id], library.create_album("Preserved"))
     TagService(store).add(photo.id, "Manual")
+    with store.engine.begin() as connection:
+        connection.exec_driver_sql(
+            "ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0"
+        )
+        connection.exec_driver_sql("UPDATE alembic_version SET version_num='0008_empty_trash'")
 
     # Act
     library.trash([photo.id])
@@ -77,13 +81,13 @@ def test_backup_restore_remaps_assets_and_keeps_originals(tmp_path: Path) -> Non
 
     # Arrange
     library.trash([photo.id], False)
-    library.rating([photo.id], 1)
+    library.favorite([photo.id])
 
     # Act
     staged = service.prepare_restore(destination, tmp_path / "new-cache", threading.Event())
 
     # Assert
-    assert store.page(favorites=True)[0].rating == 1  # Staging never replaces a live DB.
+    assert store.count(favorites=True) == 0  # Staging never replaces a live DB.
     assert (data / "before-restore.sqlite").exists()
 
     # Arrange
@@ -109,7 +113,7 @@ def test_backup_restore_remaps_assets_and_keeps_originals(tmp_path: Path) -> Non
     photo = restored.page(filters=SearchFilters(in_trash=True))[0]
 
     # Assert
-    assert photo.rating == 5 and photo.favorite
+    assert photo.favorite
 
     # Act
     LibraryService(restored).trash([photo.id], False)

@@ -1431,17 +1431,6 @@ class MainWindow(QMainWindow):
 
         library = LibraryService(self.store)
         menu.addAction("Toggle favorite", lambda: mutate(library.favorite))
-        rating = menu.addMenu("Rating")
-
-        def set_rating(score: int) -> Callable[[], None]:
-            """Persist the selected catalog rating without rewriting EXIF."""
-            return lambda: mutate(lambda ids: library.rating(ids, score))
-
-        for value in range(6):
-            rating.addAction(
-                f"{value} stars" if value else "Unrated",
-                set_rating(value),
-            )
 
         def album() -> None:
             """Prompt for a virtual album and assign the selected catalog photos."""

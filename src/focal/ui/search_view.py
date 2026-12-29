@@ -149,9 +149,6 @@ class SearchView(QWidget):
         self.album = QLineEdit()
         self.album.setPlaceholderText("Exact album name")
         form.addRow("Album", self.album)
-        self.minimum_rating = QSpinBox()
-        self.minimum_rating.setRange(0, 5)
-        form.addRow("Minimum rating", self.minimum_rating)
         self.favorites = QCheckBox("Favorites only")
         form.addRow(self.favorites)
         layout.addWidget(self.filters_group)
@@ -451,7 +448,6 @@ class SearchView(QWidget):
             camera=self.camera.text().strip(),
             album=self.album.text().strip(),
             favorites=self.favorites.isChecked(),
-            minimum_rating=self.minimum_rating.value(),
         )
         filters.validate()
         return filters

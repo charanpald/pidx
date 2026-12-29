@@ -37,7 +37,7 @@ def batches(values: list[int], size: int = 500) -> Iterable[list[int]]:
 
 
 class LibraryService:
-    """Apply catalog-only favorites, ratings, memberships, and recoverable Trash."""
+    """Apply catalog-only favorites, memberships, and recoverable Trash."""
 
     def __init__(self, store: Store) -> None:
         """Bind non-destructive batch organization to the injected catalog."""
@@ -184,14 +184,6 @@ class LibraryService:
                 session.execute(
                     update(Photo).where(Photo.id.in_(ids)).values(favorite=~Photo.favorite)
                 )
-
-    def rating(self, photo_ids: list[int], value: int) -> None:
-        """Persist a validated zero-to-five catalog rating for the selected photo IDs."""
-        if type(value) is not int or not 0 <= value <= 5:
-            raise ValueError("Rating must be between 0 and 5")
-        with self.store.session.begin() as session:
-            for ids in batches(list(set(photo_ids))):
-                session.execute(update(Photo).where(Photo.id.in_(ids)).values(rating=value))
 
     def remove_folder(self, path: str) -> bool:
         """Remove a watched root and return whether any saved roots remain."""

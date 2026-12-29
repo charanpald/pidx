@@ -105,7 +105,7 @@ Forced-kill orphan cleanup and the 100k real-photo benchmark remain outstanding;
 - [x] Timeline with an expandable year/month tree, paginated day sections and full-scope viewer navigation.
 - [x] Exact SHA-256 groups and cached 64-bit dHash similarity groups, conservative leader-based
   matching, cancellable atomic publication and two-photo comparison with fitted previews.
-- [x] Batch favorites, catalog ratings (0–5), rating sorting/filtering and batch editing.
+- [x] Batch favorites. Catalog ratings and their sort and filter were later retired.
 - [x] Recoverable catalog Trash, including records whose originals are missing; restore preserves
   tags, albums, favorites and face corrections. Settings can move all indexed photos to Trash after
   confirmation. Empty Trash permanently removes entries from the Trash view while retaining
@@ -352,9 +352,15 @@ optional ExifTool, face recognition and semantic indexing.
 
 The photo viewer opens inside the main window and its Back button returns to the same gallery.
 It shows the image and Previous, Next, Fit, 1:1, Rotate view and Favorite.
-Ratings and album assignment are available from the library grid. The viewer's right-click menu
+Favorites and album assignment are available from the library grid. The viewer's right-click menu
 shows indexed file properties and EXIF, opens the photo in a chosen editor, or reveals it in the
 desktop file manager. Tag review remains in the library views.
+
+## Catalog rating removal
+
+The gallery menu, photo tooltips, Search filters and catalog sort no longer expose ratings.
+Migration `0009_remove_ratings` drops the unused rating index and keeps existing rating values
+in older catalogs. New catalogs omit the rating column. Older backups remain restorable.
 
 ## Background AI indexing
 

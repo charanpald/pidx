@@ -45,7 +45,6 @@ def test_pidx_reopens_legacy_catalog_cache_and_preferences(
     photo_id = previous.page()[0].id
     library = LibraryService(previous)
     library.favorite([photo_id])
-    library.rating([photo_id], 4)
     TagService(previous).add(photo_id, "Keep")
     previous.engine.dispose()
     preferences = QSettings(str(tmp_path / "legacy-preferences.ini"), QSettings.Format.IniFormat)
@@ -72,7 +71,7 @@ def test_pidx_reopens_legacy_catalog_cache_and_preferences(
     assert directory == legacy
     assert not (data_home / "pidx").exists()
     assert reopened.page(favorites=True)[0].id == photo_id
-    assert reopened.count(filters=SearchFilters(tags=("Keep",), minimum_rating=4)) == 1
+    assert reopened.count(filters=SearchFilters(tags=("Keep",))) == 1
     assert (cache / CACHE_MARKER).read_text() == "Focal thumbnail cache v1\n"
     assert settings_keys == [("focal", "focal")]
     assert preferences.value("theme") == "Dark"

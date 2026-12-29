@@ -8,13 +8,12 @@ Disk thumbnails are managed separately from sensitive face/embedding assets.
 ## Synthetic 100,000-row catalog
 
 Run `.venv/bin/python tests/benchmark_catalog.py --count 100000 --output report.json`.
-This creates a temporary catalog in bounded batches, verifies all five sort modes at the first and
+This creates a temporary catalog in bounded batches, verifies all four sort modes at the first and
 last pages, and measures traced Python allocations. It creates no original image files and requires
 no AI libraries. Python 3.14.9 was used for the development measurements below.
 
-The rating sort lacked an index matching normal visibility and ordering. Migration `0006_browse`
-adds `(trashed, missing, rating DESC, id)`; query-plan tests ensure SQLite avoids a temporary sort.
-Existing catalog records and ratings are preserved.
+The historical benchmark below measured the rating sort before and after migration `0006_browse`
+added its ordering index. Ratings and their sort were retired in `0009_remove_ratings`.
 
 | Rating sort query | Before | After |
 | --- | ---: | ---: |

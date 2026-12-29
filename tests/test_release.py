@@ -12,7 +12,7 @@ import pytest
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import QMessageBox
 from pytestqt.qtbot import QtBot
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from test_core import dataset
 
 from focal import __version__
@@ -226,8 +226,8 @@ def test_places_search_and_keyboard_navigation(qtbot: QtBot, tmp_path: Path) -> 
     pool.waitForDone()
 
 
-def test_rating_index_migration_preserves_catalog_and_avoids_sort(tmp_path: Path) -> None:
-    """Verify rating index migration preserves catalog and avoids sort."""
+def test_rating_removal_migration_preserves_legacy_data(tmp_path: Path) -> None:
+    """Retire the old sort index while leaving existing catalog records intact."""
 
     # Arrange
     store = Store(tmp_path / "db")
@@ -244,33 +244,43 @@ def test_rating_index_migration_preserves_catalog_and_avoids_sort(tmp_path: Path
                 checksum="synthetic",
                 thumbnail="/cache",
                 favorite=True,
-                rating=5,
             )
         )
     with store.engine.begin() as connection:
-        connection.exec_driver_sql("DROP INDEX ix_photos_release_rating")
-        connection.exec_driver_sql("UPDATE alembic_version SET version_num='0005_library'")
+        connection.exec_driver_sql(
+            "ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0"
+        )
+        connection.exec_driver_sql("UPDATE photos SET rating=5")
+        connection.exec_driver_sql(
+            "CREATE INDEX ix_photos_release_rating ON photos (trashed,missing,rating DESC,id)"
+        )
+        connection.exec_driver_sql("UPDATE alembic_version SET version_num='0008_empty_trash'")
     store.engine.dispose()
 
     # Act
     store = Store(tmp_path / "db")
+    photo = store.page()[0]
+    index_names = {index["name"] for index in inspect(store.engine).get_indexes("photos")}
+    with store.engine.connect() as connection:
+        legacy_rating = connection.exec_driver_sql("SELECT rating FROM photos").scalar_one()
 
     # Assert
-    assert store.page()[0].favorite and store.page()[0].rating == 5
+    assert photo.path == "/original" and photo.favorite
+    assert "ix_photos_release_rating" not in index_names
+    assert legacy_rating == 5
 
+
+def test_new_catalog_omits_rating_storage(tmp_path: Path) -> None:
+    """Keep retired rating storage out of new catalog databases."""
     # Arrange
-    with store.engine.connect() as connection:
-        plan = list(
-            connection.exec_driver_sql(
-                "EXPLAIN QUERY PLAN SELECT id FROM photos WHERE trashed=0 AND missing=0 ORDER BY rating DESC,id LIMIT 200"
-            )
-        )
+    database = tmp_path / "db"
 
     # Act
-    details = " ".join(str(row[-1]) for row in plan)
+    store = Store(database)
+    columns = {column["name"] for column in inspect(store.engine).get_columns("photos")}
 
     # Assert
-    assert "ix_photos_release_rating" in details and "TEMP B-TREE" not in details
+    assert "rating" not in columns
 
 
 def test_desktop_and_appstream_ids_match() -> None:

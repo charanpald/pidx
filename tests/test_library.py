@@ -39,10 +39,10 @@ def library(tmp_path: Path) -> tuple[Store, LibraryService, Path, Path]:
     return store, LibraryService(store), root, cache
 
 
-def test_albums_rating_timeline_trash_are_non_destructive(
+def test_albums_timeline_trash_are_non_destructive(
     library: tuple[Store, LibraryService, Path, Path],
 ) -> None:
-    """Verify albums rating timeline trash are non destructive."""
+    """Verify album and Trash changes update timeline results and preserve originals."""
 
     # Arrange
     store, service, root, _ = library
@@ -71,21 +71,13 @@ def test_albums_rating_timeline_trash_are_non_destructive(
     # Assert
     assert store.count(filters=SearchFilters(album="summer")) == 3
 
-    # Arrange
-    service.rating(ids[:2], 5)
-
     # Act
-    service.rating(ids[2:], 2)
+    years = service.timeline("Year")
+    days = service.timeline("Day")
 
     # Assert
-    assert store.count(filters=SearchFilters(minimum_rating=4)) == 2
-    assert [p.rating for p in store.page(sort="rating")] == [5, 5, 2, 2]
-
-    # Act / Assert
-    with pytest.raises(ValueError):
-        service.rating(ids, 6)
-    assert service.timeline("Year")[0].title == "2024"
-    assert service.timeline("Day")[0].title == "2024-04-12"
+    assert years[0].title == "2024"
+    assert days[0].title == "2024-04-12"
 
     # Arrange
     service.favorite(ids[:1])
@@ -111,7 +103,7 @@ def test_albums_rating_timeline_trash_are_non_destructive(
     service.trash(ids[:1], False)
 
     # Assert
-    assert store.count(favorites=True, filters=SearchFilters(tags=("Keep",), minimum_rating=5)) == 1
+    assert store.count(favorites=True, filters=SearchFilters(tags=("Keep",))) == 1
     assert service.albums()[0].count == 3
 
     # Act
@@ -222,7 +214,6 @@ def test_move_within_root_keeps_identity_organization_and_face_corrections(
     face = faces.faces(photo_id=photo.id)[0]
     faces.confirm([face.id])
     service.favorite([photo.id])
-    service.rating([photo.id], 4)
     album = service.create_album("Moves")
     service.assign_album([photo.id], album)
     TagService(store).add(photo.id, "Manual")
@@ -240,7 +231,7 @@ def test_move_within_root_keeps_identity_organization_and_face_corrections(
     current = store.page(query="renamed")[0]
 
     # Assert
-    assert (current.id, current.favorite, current.rating) == (photo.id, True, 4)
+    assert current.id == photo.id and current.favorite
     assert store.count(filters=SearchFilters(album="Moves", tags=("Manual",))) == 1
     with store.session() as session:
         assert session.get_one(Face, face.id).locked
@@ -426,10 +417,9 @@ def test_phase_three_schema_upgrade_preserves_catalog(tmp_path: Path) -> None:
     store = Store(tmp_path / "library.sqlite")
     with store.engine.begin() as connection:
         connection.exec_driver_sql("DROP INDEX ix_photos_visibility_capture")
-        connection.exec_driver_sql("DROP INDEX ix_photos_release_rating")
         for table in ("similar_members", "similarity_runs", "perceptual_hashes", "background_jobs"):
             connection.exec_driver_sql(f"DROP TABLE {table}")
-        for column in ("trashed", "rating", "latitude", "longitude", "metadata_version"):
+        for column in ("trashed", "latitude", "longitude", "metadata_version"):
             connection.exec_driver_sql(f"ALTER TABLE photos DROP COLUMN {column}")
         connection.exec_driver_sql(
             "INSERT INTO photos (id,path,folder,filename,size,mtime_ns,width,height,checksum,capture,metadata_json,thumbnail,imported,favorite,missing) VALUES (1,'/original.jpg','/','original.jpg',10,20,30,40,'abc','2024:01:01 00:00:00','{}','/cache','2024-01-01 00:00:00',1,0)"
@@ -442,6 +432,6 @@ def test_phase_three_schema_upgrade_preserves_catalog(tmp_path: Path) -> None:
     photo = reopened.page()[0]
 
     # Assert
-    assert photo.id == 1 and photo.favorite and photo.rating == 0 and not photo.trashed
+    assert photo.id == 1 and photo.favorite and not photo.trashed
     assert photo.latitude is None and photo.metadata_version == 0
     assert LibraryService(reopened).timeline()[0].count == 1

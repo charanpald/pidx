@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine
 
 from focal.database.store import Base
 
-REVISION = "0008_empty_trash"
+REVISION = "0009_remove_ratings"
 
 
 def upgrade_database(engine: Engine) -> None:
@@ -28,6 +28,7 @@ def upgrade_database(engine: Engine) -> None:
             "0005_library",
             "0006_browse",
             "0007_hidden_people",
+            "0008_empty_trash",
         ):
             raise RuntimeError(f"Unsupported database revision: {revision}")
         operations = Operations(context)
@@ -60,7 +61,6 @@ def upgrade_database(engine: Engine) -> None:
         for new_column in (
             Column("trashed", Boolean, nullable=False, server_default="0"),
             Column("trash_emptied", Boolean, nullable=False, server_default="0"),
-            Column("rating", Integer, nullable=False, server_default="0"),
             Column("latitude", Float, nullable=True),
             Column("longitude", Float, nullable=True),
             Column("metadata_version", Integer, nullable=False, server_default="0"),
@@ -78,9 +78,8 @@ def upgrade_database(engine: Engine) -> None:
         operations.execute(
             "CREATE INDEX IF NOT EXISTS ix_photos_visibility_capture ON photos (trashed,missing,capture DESC,id)"
         )
-        operations.execute(
-            "CREATE INDEX IF NOT EXISTS ix_photos_release_rating ON photos (trashed,missing,rating DESC,id)"
-        )
+        # Preserve legacy values in place without maintaining an unused index.
+        operations.execute("DROP INDEX IF EXISTS ix_photos_release_rating")
         if "hidden" not in {column["name"] for column in inspect(connection).get_columns("people")}:
             operations.add_column(
                 "people", Column("hidden", Boolean, nullable=False, server_default="0")

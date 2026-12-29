@@ -481,11 +481,10 @@ def test_batch_selection_resolves_unloaded_pages(qtbot: QtBot, tmp_path: Path) -
     assert ids == [1, 206, 450]
 
     # Act
-    LibraryService(store).rating(ids, 3)
-    from focal.core.search import SearchFilters
+    LibraryService(store).favorite(ids)
 
     # Assert
-    assert store.count(filters=SearchFilters(minimum_rating=3)) == 3
+    assert {photo.id for photo in store.page(favorites=True)} == set(ids)
 
     # Cleanup
     pool.waitForDone()
@@ -619,7 +618,7 @@ def test_empty_catalog_trash_keeps_originals_and_edits(
     scan(store, root, cache, threading.Event())
     retired, visible, other = store.page()
     library = LibraryService(store)
-    library.rating([retired.id], 4)
+    library.favorite([retired.id])
     library.trash([retired.id, other.id])
     Path(other.path).unlink()
     scan(store, root, cache, threading.Event())
@@ -656,7 +655,7 @@ def test_empty_catalog_trash_keeps_originals_and_edits(
         assert Path(retired.path).is_file()
         with store.session() as session:
             record = session.get(Photo, retired.id)
-            assert record is not None and record.rating == 4
+            assert record is not None and record.favorite
 
         # Arrange
         library.trash([visible.id])
@@ -679,7 +678,7 @@ def test_empty_catalog_trash_keeps_originals_and_edits(
 
         # Assert
         assert window.grid.isVisible()
-        assert {photo.id: photo.rating for photo in store.page()} == {retired.id: 4}
+        assert [photo.id for photo in store.page(favorites=True)] == [retired.id]
         assert [photo.id for photo in store.page(filters=SearchFilters(in_trash=True))] == [
             visible.id
         ]

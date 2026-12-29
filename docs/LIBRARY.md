@@ -5,7 +5,7 @@ title: Albums, timeline, duplicates and library care
 
 [User guide](index.md)
 
-All organization lives in pidx's local catalog. Original files are read-only: favorites, ratings,
+All organization lives in pidx's local catalog. Original files are read-only: favorites,
 albums, Trash, rotation and duplicate review never rewrite, rename or delete them.
 
 ## Organize and browse
@@ -13,17 +13,16 @@ albums, Trash, rotation and duplicate review never rewrite, rename or delete the
 - **Albums** lists saved albums, including empty ones. Create, rename and delete albums here.
   Deleting an album removes its memberships only. Select photos and use **Remove selected membership**
   to remove them from the current album.
-- In **All Photos**, select multiple photos and right-click to toggle favorites, set a rating,
+- In **All Photos**, select multiple photos and right-click to toggle favorites,
   add them to an existing/new album, or move them to catalog Trash. The **Favorites** sidebar remains available.
 - **Timeline** has an expandable year and month tree. Select a year, month or **All dates** to
   browse paginated photos under daily headings. Photos without valid capture EXIF use their file
   modification time.
-- **Search → Structured filters** includes minimum rating, album, favorite, tags, person, camera and
-  inclusive date filters. These SQL constraints work without a semantic model. The main toolbar can
-  sort by rating; zero means unrated.
+- **Search → Structured filters** includes album, favorite, tags, person, camera and inclusive
+  date filters. These SQL constraints work without a semantic model.
 - **Trash** is a recoverable catalog filter. Select photos and choose **Restore selected photos**.
   Missing originals remain listed in Trash; restoring their records does not recreate missing files.
-  A rescan never automatically undoes Trash. Favorites, ratings, tags, albums and identity corrections
+  A rescan never automatically undoes Trash. Favorites, tags, albums and identity corrections
   are retained. **Empty Trash…** permanently removes all entries from the Trash view after
   confirmation. Routine rescans keep emptied entries hidden. Use **Add folder** and choose the
   original folder again to bring back photos that are still on disk, with their catalog edits.
@@ -75,7 +74,7 @@ contents and watch-limit failures. Scans prune pidx data/cache directories and s
 **Rescan folders** for immediate reconciliation. Removing a folder in **Settings → Library folders**
 stops its watch and future periodic rescans, retaining already cataloged photos and organization.
 
-An unambiguous move within the same scanned root preserves the photo ID and its favorites, rating,
+An unambiguous move within the same scanned root preserves the photo ID and its favorites,
 albums, tags and checksum-compatible face corrections. Cross-root moves or multiple indistinguishable
 missing copies remain missing/new records instead of guessing which identity to transfer.
 

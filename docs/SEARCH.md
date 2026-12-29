@@ -107,7 +107,7 @@ During semantic indexing, Explore can rank photos whose embeddings are already s
 when the pass finishes. It requires no extra checkpoint or image inference. If PyTorch cannot access CUDA, Explore temporarily
 uses CPU and keeps the saved device setting. A CUDA-capable system also needs a CUDA-enabled PyTorch
 build in the Python environment that launches pidx. The ranking is a discovery aid based on the
-model's estimates and does not change catalog ratings, favorites, or tags.
+model's estimates and does not change catalog favorites or tags.
 
 ## Tag suggestions
 

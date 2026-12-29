@@ -7,6 +7,9 @@ The installed app runs embedded Alembic revisions from `focal.database.migrate`:
 - `0004_semantic`: image-embedding references, tag provenance/review and album membership.
 - `0005_library`: catalog Trash/ratings/GPS, cached perceptual hashes, similarity generations and durable jobs.
 - `0006_browse`: visibility/rating ordering index, preserving existing ratings and organization.
+- `0007_hidden_people`: persistent person-level hiding.
+- `0008_empty_trash`: retire entries from the Trash view while preserving catalog edits.
+- `0009_remove_ratings`: remove the rating index, preserve any existing rating column, and omit it in new catalogs.
 
 The runner ships with the wheel. Unknown revisions are rejected. Each migration uses restart-safe
 DDL because SQLite may commit DDL independently of the revision stamp. Existing records and

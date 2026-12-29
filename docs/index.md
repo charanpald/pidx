@@ -42,7 +42,7 @@ and TIFF are supported. RAW decoding is unavailable.
    keys to move between photos, the mouse wheel to zoom, and dragging to pan.
    **F11** toggles full screen. **Escape** exits full screen or returns to thumbnails.
    The **Back** button returns to the gallery. Rotation affects the view.
-3. Right-click selected photos in the grid to set favorites or ratings, add them
+3. Right-click selected photos in the grid to toggle favorites, add them
    to albums, or move them to catalog Trash. Restore them from **Trash**.
 
 Use **Rescan folders** to check for added, changed, or missing files. If you

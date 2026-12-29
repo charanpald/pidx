@@ -33,6 +33,14 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     dataset(root)
     store = Store(tmp_path / "library.sqlite")
     scan(store, root, tmp_path / "cache", threading.Event())
+    menu_actions: list[str] = []
+
+    def record_actions() -> None:
+        """Capture the native gallery menu actions and close the popup."""
+        menu = QtWidgets.QApplication.activePopupWidget()
+        if isinstance(menu, QtWidgets.QMenu):
+            menu_actions.extend(action.text() for action in menu.actions())
+            menu.close()
 
     # Act
     window = MainWindow(store, tmp_path / "cache")
@@ -42,6 +50,19 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
 
     # Assert
     assert window.model.rowCount() == 4
+
+    # Act
+    qtbot.waitUntil(lambda: window.model.photo_at(0) is not None)
+    index = window.model.index(0)
+    tooltip = window.model.data(index, QtCore.Qt.ItemDataRole.ToolTipRole)
+    QtCore.QTimer.singleShot(0, record_actions)
+    window.context_menu(window.grid.visualRect(index).center())
+    search_labels = window.search_view.filters_group.findChildren(QtWidgets.QLabel)
+
+    # Assert
+    assert tooltip == window.model.photos[0].path
+    assert menu_actions == ["Toggle favorite", "Add to album…", "Move to catalog Trash…"]
+    assert all("rating" not in label.text().casefold() for label in search_labels)
 
     # Act
     window.sidebar.setCurrentRow(7)

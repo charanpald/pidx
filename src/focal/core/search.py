@@ -19,7 +19,6 @@ class SearchFilters:
     camera: str = ""
     album: str = ""
     in_trash: bool = False
-    minimum_rating: int = 0
     capture_prefix: str | None = None
     checksum: str = ""
     similar_group: int | None = None
@@ -29,8 +28,6 @@ class SearchFilters:
 
     def validate(self) -> None:
         """Reject configuration values outside supported ranges and required local-file constraints."""
-        if type(self.minimum_rating) is not int or not 0 <= self.minimum_rating <= 5:
-            raise ValueError("Rating must be between 0 and 5")
         if self.geo_bounds is not None:
             south, west, north, east = self.geo_bounds
             if (

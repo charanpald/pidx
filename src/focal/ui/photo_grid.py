@@ -134,8 +134,8 @@ class PhotoModel(QAbstractListModel):
             score = self.scores.get(photo.id)
             return (
                 photo.path
-                + f"\nRating: {photo.rating}/5"
-                + (f"\nRelevance estimate (cosine): {score:.3f}" if score is not None else "")
+                if score is None
+                else f"{photo.path}\nRelevance estimate (cosine): {score:.3f}"
             )
         if role == Qt.ItemDataRole.DecorationRole:
             icon = self.icons.get(photo.id)

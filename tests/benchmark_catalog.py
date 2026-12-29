@@ -40,14 +40,13 @@ def main() -> None:
                     thumbnail="/synthetic-cache",
                     capture=f"2024:01:{i % 28 + 1:02} 12:00:00",
                     favorite=i % 10 == 0,
-                    rating=i % 6,
                 )
                 for i in range(start, min(start + 1000, args.count))
             ]
             with store.session.begin() as session:
                 session.execute(insert(Photo), records)
         timings = {}
-        for sort in ("capture", "filename", "imported", "size", "rating"):
+        for sort in ("capture", "filename", "imported", "size"):
             for offset in (0, max(0, args.count - 200)):
                 started_query = time.perf_counter()
                 rows = store.page(offset=offset, sort=sort)

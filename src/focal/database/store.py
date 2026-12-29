@@ -61,7 +61,6 @@ class Photo(Base):
     missing: Mapped[bool] = mapped_column(Boolean, default=False)
     trashed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     trash_emptied: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    rating: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     metadata_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -373,7 +372,6 @@ class Store:
             "filename": Photo.filename.asc(),
             "imported": Photo.imported.desc(),
             "size": Photo.size.desc(),
-            "rating": Photo.rating.desc(),
         }
         order = (
             case({pid: i for i, pid in enumerate(ranked_ids)}, value=Photo.id)
@@ -418,8 +416,6 @@ class Store:
         if filters is None:
             return statement
         filters.validate()
-        if filters.minimum_rating:
-            statement = statement.where(Photo.rating >= filters.minimum_rating)
         if filters.capture_prefix is not None:
             statement = statement.where(
                 Photo.capture.startswith(filters.capture_prefix, autoescape=True)

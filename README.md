@@ -50,7 +50,7 @@ and arrow keys navigate all matching photos, including unloaded pages. Click **F
 F11 to toggle full screen. Escape returns to the windowed viewer. Right-click an open photo to
 toggle its favorite status, copy its file path, view its file properties and EXIF, open it in an
 external editor or reveal it in the file manager. Rotation affects the view only.
-Right-click a gallery thumbnail for ratings, album membership and catalog Trash actions.
+Right-click a gallery thumbnail for favorites, album membership and catalog Trash actions.
 Choose **System**, **Light** or **Dark** in **Settings → Appearance**. Folders are monitored by
 default, with periodic reconciliation. Discovery and indexing run in the background with a progress
 bar. Cancel indexing stops after the current file; completed records remain usable.
@@ -88,7 +88,7 @@ Install CPU-only PyTorch first if desired, then `.venv/bin/pip install -e '.[sem
 Open **Search → Search & tag settings**, review the model card, explicitly **Download & use** the
 OpenCLIP checkpoint (or select a matching local safetensors checkpoint), save and choose **Index library**.
 Search natural-language concepts and combine them with people, date, tag, favorite, camera and album
-and minimum-rating filters. Metadata-only search needs no ML model. Missing FAISS uses a slower streaming fallback.
+filters. Metadata-only search needs no ML model. Missing FAISS uses a slower streaming fallback.
 
 Existing manual tags and accepted/rejected decisions survive reprocessing. Similarity scores
 are relevance estimates, not proof of image contents. See [docs/SEARCH.md](docs/SEARCH.md) for setup,
