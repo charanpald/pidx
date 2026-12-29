@@ -96,9 +96,9 @@ model unless pidx already has them cached.
 
 ## Explore
 
-Open **Explore** in the sidebar after configuring and indexing a local model in Search. The gallery
-ranks up to 200 indexed photos for estimated visual appeal and variety. **Refresh** recomputes the
-ranking. **Cancel** keeps the previous gallery.
+Open **Explore** in the sidebar to browse recent catalog photos. When a local semantic model has
+indexed photos, Explore ranks up to 200 of them for estimated visual appeal and variety.
+**Refresh** recomputes the ranking. **Cancel** keeps the current gallery.
 
 Explore scores saved image embeddings against paired OpenCLIP prompts about composition, lighting,
 and visual appeal. It takes the top 600 candidates at most and prioritizes distinct photos within

@@ -77,6 +77,40 @@ def test_all_phase_four_sections_are_enabled_and_browse(
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=5000)
 
 
+def test_explore_shows_catalog_photos_without_a_semantic_model(
+    qtbot: QtBot, tmp_path: Path
+) -> None:
+    """Open Explore from the sidebar and browse available photos before local AI setup."""
+    # Arrange
+    root, cache = tmp_path / "photos", tmp_path / "cache"
+    dataset(root, 4)
+    store = Store(tmp_path / "library.sqlite")
+    scan(store, root, cache, threading.Event())
+    trashed, missing, *available = store.page()
+    LibraryService(store).trash([trashed.id])
+    Path(missing.path).unlink()
+    scan(store, root, cache, threading.Event())
+    window = MainWindow(store, cache, AppConfig(monitoring=False))
+    qtbot.addWidget(window)
+    window.show()
+    names = [window.sidebar.item(row).text() for row in range(window.sidebar.count())]
+    explore = window.explore_view
+
+    try:
+        # Act
+        window.sidebar.setCurrentRow(names.index("Explore"))
+        qtbot.waitUntil(lambda: not explore.jobs and not explore.model.fetching)
+
+        # Assert
+        assert explore.grid.isVisible()
+        assert [photo.id for photo in explore.model.photos] == [photo.id for photo in available]
+        assert "Recent photos" in explore.status.text()
+    finally:
+        # Cleanup
+        window.close()
+        qtbot.waitUntil(lambda: not window.isVisible())
+
+
 def test_timeline_tree_filters_day_sections(qtbot: QtBot, tmp_path: Path) -> None:
     """Browse a month by capture day and open the clicked photo in the scoped viewer."""
     # Arrange

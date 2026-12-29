@@ -666,12 +666,12 @@ class MainWindow(QMainWindow):
         self.search_view.model.refresh()
 
     def track_explore_indexing(self, job: Job) -> None:
-        """Let an open, empty Explore gallery try again as the first embeddings arrive."""
-        job.signals.indexing.connect(self.refresh_empty_explore)
+        """Let an open Explore gallery try ranking again as the first embeddings arrive."""
+        job.signals.indexing.connect(self.refresh_unranked_explore)
 
-    def refresh_empty_explore(self, phase: str, checked: int, total: int) -> None:
-        """Refresh an empty gallery at indexing checkpoints without rescoring populated results."""
-        if checked and self.explore_view.model.ranked_ids == () and not self.explore_view.jobs:
+    def refresh_unranked_explore(self, phase: str, checked: int, total: int) -> None:
+        """Try ranking at indexing checkpoints until Explore has its first ranked results."""
+        if checked and self.explore_view.model.ranked_ids is None and not self.explore_view.jobs:
             self.refresh_explore()
 
     def refresh_explore(self) -> None:
@@ -1100,7 +1100,7 @@ class MainWindow(QMainWindow):
             self.import_refresh.start()
             return
         if self.extra_section == "Explore":
-            # New originals need semantic embeddings before they can change the ranking.
+            # Recent photos update during the scan. Ranked results keep their current order.
             model = self.explore_view.model
         elif self.extra_section:
             view = self.extra_views[self.extra_section]

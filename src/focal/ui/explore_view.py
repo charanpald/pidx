@@ -1,4 +1,4 @@
-"""Browse a cancellable local selection of visually striking and varied photos."""
+"""Browse recent catalog photos and optionally rank them for visual appeal and variety."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from focal.ui.photo_grid import PhotoGrid, PhotoModel
 
 
 class ExploreView(QWidget):
-    """Display the ranked gallery without loading a second semantic model."""
+    """Display recent photos until the shared semantic model produces a ranking."""
 
     def __init__(
         self,
@@ -55,19 +55,20 @@ class ExploreView(QWidget):
         layout.addWidget(self.status)
         self.status.setProperty("role", "mutedText")
         self.model = PhotoModel(store, pool)
-        self.model.ranked_ids = ()
         self.model.failure.connect(self.error)
         self.grid = PhotoGrid(self.model)
         self.grid.setAccessibleName("Explore photo results")
         layout.addWidget(self.grid, 1)
 
     def reload(self) -> None:
-        """Keep prior results until the shared model or live reader returns one ranking."""
+        """Load recent photos or keep the previous ranking while a new one runs."""
         if self.closing:
             return
         if self.jobs:
             self.refresh_pending = True
             return
+        if self.model.ranked_ids is None and not self.model.fetching:
+            self.model.refresh()
         live_pool = self.live_worker()
         live = live_pool is not None
 
@@ -87,15 +88,20 @@ class ExploreView(QWidget):
             if job.cancel.is_set() or self.closing:
                 return
             hits = result.hits if result else []
-            self.model.ranked_ids = tuple(hit.photo_id for hit in hits)
-            self.model.refresh()
+            ranked_ids = tuple(hit.photo_id for hit in hits) if hits else None
+            if ranked_ids is not None or self.model.ranked_ids is not None:
+                self.model.ranked_ids = ranked_ids
+                self.model.refresh()
             if result is None:
-                message = "Enable a local semantic model in Search & tag settings."
+                message = (
+                    "Recent photos. Enable a local semantic model in Search & tag settings "
+                    "to rank them."
+                )
             elif not hits:
                 message = (
-                    "Waiting for the first indexed photos…"
+                    "Recent photos. Waiting for the first semantic embeddings…"
                     if live
-                    else "Index photos in Search to browse them here."
+                    else "Recent photos. Index photos in Search to rank them."
                 )
             else:
                 message = f"{len(hits):,} photos ranked by estimated visual appeal and variety."

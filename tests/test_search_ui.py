@@ -405,6 +405,15 @@ def test_search_and_explore_while_embeddings_are_committed(
     view.query.setText("beach")
     try:
         # Act
+        explore.reload()
+        qtbot.waitUntil(lambda: not explore.jobs and not explore.model.fetching)
+
+        # Assert
+        assert explore.model.total == 4
+        assert explore.model.ranked_ids is None
+        assert "Index photos in Search to rank them" in explore.status.text()
+
+        # Act
         view.request_index()
         qtbot.waitUntil(reached[0].is_set)
         view.execute_search()
