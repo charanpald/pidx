@@ -28,8 +28,9 @@ from focal.ui.search_view import SearchView
 from focal.ui.tag_review import TagReview
 
 
-def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path) -> None:
-    """Verify search index filters and provider reuse."""
+@pytest.mark.parametrize("device", ["CPU", "CUDA"])
+def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path, device: str) -> None:
+    """Index, search and rebuild through one provider, including on a CPU-only runtime."""
 
     # Arrange
     root = tmp_path / "photos"
@@ -45,14 +46,19 @@ def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path) -
         license_note="Synthetic test fixture",
         vocabulary=("Beach", "Mountain"),
         tag_threshold=0.5,
+        device=device,
     )
     save_semantic_config(store, config)
     providers = []
+    attempts: list[str] = []
     gui_thread = threading.get_ident()
 
     def factory(config: SemanticConfig) -> FakeCLIP:
         """Create the injected test provider and record its worker-thread construction."""
         assert threading.get_ident() != gui_thread
+        attempts.append(config.device)
+        if config.device == "CUDA":
+            raise SemanticCUDAUnavailable("PyTorch is a CPU-only build.")
         provider = FakeCLIP()
         providers.append(provider)
         return provider
@@ -68,6 +74,8 @@ def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path) -
     qtbot.waitUntil(lambda: not view.jobs, timeout=5000)
 
     # Assert
+    assert "Index complete: 4 photos processed, 0 errors." in view.status.text()
+    assert ("Used CPU" in view.status.text()) == (device == "CUDA")
     assert providers[0].images == 4
 
     # Arrange
@@ -79,6 +87,7 @@ def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path) -
 
     # Assert
     assert "relevance estimates" in view.status.text()
+    assert ("Used CPU" in view.status.text()) == (device == "CUDA")
     assert view.model.ranked_ids is not None
     assert view.model.scores[view.model.ranked_ids[0]] > 0.9
 
@@ -122,6 +131,17 @@ def test_search_index_filters_and_provider_reuse(qtbot: QtBot, tmp_path: Path) -
 
     # Assert
     assert providers[0].images == 4
+
+    # Act
+    view.rebuild()
+    qtbot.waitUntil(lambda: not view.jobs)
+    saved = load_semantic_config(store)
+
+    # Assert
+    assert "Vector index rebuilt" in view.status.text()
+    assert ("Used CPU" in view.status.text()) == (device == "CUDA")
+    assert attempts == (["CUDA", "CPU"] if device == "CUDA" else ["CPU"])
+    assert saved.device == device
 
     # Cleanup
     view.shutdown()

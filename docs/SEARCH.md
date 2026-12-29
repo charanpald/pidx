@@ -91,8 +91,9 @@ Search ranks the photos whose embeddings are already saved and refreshes the res
 available. Run Search again after changing the concept or filters.
 
 For faster image encoding, use **ViT-B/32 · Fast** or select **CUDA** with a compatible NVIDIA GPU
-and a CUDA-enabled PyTorch installation. Changing checkpoints requires new image embeddings for that
-model unless pidx already has them cached.
+and a CUDA-enabled PyTorch installation. If PyTorch cannot access CUDA, indexing, concept search,
+index rebuilds and Explore use CPU for the current session while keeping the saved device setting.
+Changing checkpoints requires new image embeddings for that model unless pidx already has them cached.
 
 ## Explore
 
@@ -106,9 +107,8 @@ Explore scores saved image embeddings against paired OpenCLIP prompts about comp
 and visual appeal. It takes the top 600 candidates at most and prioritizes distinct photos within
 that set before highly similar shots. It uses the selected model and its existing local index.
 During semantic indexing, Explore periodically reranks photos whose embeddings are already saved
-and refreshes again when the pass finishes. It requires no extra checkpoint or image inference. If PyTorch cannot access CUDA, Explore temporarily
-uses CPU and keeps the saved device setting. A CUDA-capable system also needs a CUDA-enabled PyTorch
-build in the Python environment that launches pidx. The ranking is a discovery aid based on the
+and refreshes again when the pass finishes. It requires no extra checkpoint or image inference.
+The ranking is a discovery aid based on the
 model's estimates and does not change catalog favorites or tags.
 
 ## Tag suggestions

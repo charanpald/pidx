@@ -36,7 +36,7 @@ from focal.ai.embeddings import (
 from focal.ai.explore import ExploreResult
 from focal.ai.model_catalog import CLIP_CHECKPOINTS, CheckpointManager
 from focal.ai.semantic_search import SemanticService
-from focal.ai.vector_index import SearchHit
+from focal.ai.vector_index import SearchHit, check_cancel
 from focal.core.job_journal import JobJournal
 from focal.core.jobs import Job
 from focal.core.search import SearchFilters
@@ -78,7 +78,7 @@ class SearchView(QWidget):
         self.index_job: Job | None = None
         self.index_paused = False
         self.index_failure = ""
-        self.provider: EmbeddingProvider | None = None
+        self.provider_result: tuple[EmbeddingProvider, str] | None = None
         self.provider_key: tuple = ()
         self.config = SemanticConfig()
         self.missing: list[str] = []
@@ -305,7 +305,7 @@ class SearchView(QWidget):
             """Apply a completed worker result only to the current view generation."""
             self.config = config
             self.index_failure = ""
-            self.provider = None
+            self.provider_result = None
             self.provider_key = ()
             self.status.setText("Search and tag settings saved.")
             self.request_index()
@@ -314,8 +314,10 @@ class SearchView(QWidget):
         job.signals.result.connect(ready)
         self.track(job)
 
-    def get_provider(self, config: SemanticConfig) -> EmbeddingProvider:
-        """Reuse a loaded provider only when its configuration fingerprint matches."""
+    def get_provider(
+        self, config: SemanticConfig, cancel: threading.Event
+    ) -> tuple[EmbeddingProvider, str]:
+        """Return the shared provider and a fallback reason if CUDA is unavailable."""
         key: tuple
         if self.provider_factory is OpenCLIPProvider:
             stat = Path(config.checkpoint).stat()
@@ -329,10 +331,23 @@ class SearchView(QWidget):
         else:
             key = (config.architecture, config.checkpoint, config.device)
         with self.service.inference_lock:
-            if self.provider is None or self.provider_key != key:
-                self.provider = self.provider_factory(config)
-                self.provider_key = key
-            return self.provider
+            check_cancel(cancel)
+            cached = self.provider_result
+            if cached is not None and self.provider_key == key:
+                return cached
+            reason = ""
+            try:
+                provider = self.provider_factory(config)
+            except SemanticCUDAUnavailable as error:
+                if config.device != "CUDA":
+                    raise
+                check_cancel(cancel)
+                reason = str(error)
+                provider = self.provider_factory(replace(config, device="CPU"))
+            resolved = provider, reason
+            self.provider_result = resolved
+            self.provider_key = key
+            return resolved
 
     def rank_explore(self, cancel: threading.Event, live: bool = False) -> ExploreResult | None:
         """Rank on the configured device or temporarily use CPU when PyTorch lacks CUDA."""
@@ -341,14 +356,7 @@ class SearchView(QWidget):
             return None
         if self.provider_factory is OpenCLIPProvider and missing_semantic_dependencies():
             return None
-        reason = ""
-        try:
-            provider = self.get_provider(config)
-        except SemanticCUDAUnavailable as error:
-            if config.device != "CUDA" or cancel.is_set():
-                raise
-            reason = str(error)
-            provider = self.get_provider(replace(config, device="CPU"))
+        provider, reason = self.get_provider(config, cancel)
         return ExploreResult(self.service.explore(provider, cancel, live=live), reason)
 
     def request_index(self) -> None:
@@ -369,22 +377,22 @@ class SearchView(QWidget):
 
         def execute(
             cancel: threading.Event, progress: Callable[[str], None]
-        ) -> tuple[int, int] | None:
-            """Perform the requested cancellable operation in a background worker."""
+        ) -> tuple[int, int, str] | None:
+            """Index with the selected provider inside the durable, cancellable job."""
+
+            def index(report: Callable[[str], None]) -> tuple[int, int, str]:
+                """Report any CPU fallback and return processing counts for job history."""
+                provider, reason = self.get_provider(config, cancel)
+                if reason:
+                    report(f"Using CPU. {reason}")
+                processed, errors = self.service.index(
+                    provider, config, cancel, report, photo_progress=report_photos
+                )
+                return processed, errors, reason
+
             try:
                 return JobJournal(self.service.store).execute(
-                    "semantic_index",
-                    "library",
-                    {},
-                    cancel,
-                    lambda report: self.service.index(
-                        self.get_provider(config),
-                        config,
-                        cancel,
-                        report,
-                        photo_progress=report_photos,
-                    ),
-                    progress,
+                    "semantic_index", "library", {}, cancel, index, progress
                 )
             except CancelledError:
                 return None
@@ -392,17 +400,20 @@ class SearchView(QWidget):
         job = Job(execute)
         report_photos = job.signals.indexing.emit
         job.signals.progress.connect(self.show_index_status)
-        job.signals.result.connect(
-            lambda result: self.show_index_status(
-                "Object indexing paused; completed photos are saved."
-                if job.cancel.is_set() and job.cancel.resume_on_restart
-                else (
-                    "Indexing cancelled; completed photos are saved."
-                    if result is None or job.cancel.is_set()
-                    else f"Index complete: {result[0]} photos processed, {result[1]} errors. Browse matches in Autotags."
-                )
-            )
-        )
+
+        def ready(result: tuple[int, int, str] | None) -> None:
+            """Report completion, including the effective device if the run used CPU."""
+            if job.cancel.is_set() and job.cancel.resume_on_restart:
+                self.show_index_status("Object indexing paused; completed photos are saved.")
+                return
+            if result is None or job.cancel.is_set():
+                self.show_index_status("Indexing cancelled; completed photos are saved.")
+                return
+            processed, errors, reason = result
+            message = f"Index complete: {processed} photos processed, {errors} errors. Browse matches in Autotags."
+            self.show_index_status(message + (f" Used CPU. {reason}" if reason else ""))
+
+        job.signals.result.connect(ready)
         self.status.setText("Loading the local model / indexing images…")
         self.indexingStarted.emit(job)
         self.track(job, running=True, indexing=True)
@@ -414,29 +425,35 @@ class SearchView(QWidget):
         config = self.config
         self.index_failure = ""
 
-        def execute(cancel: threading.Event, progress: Callable[[str], None]) -> bool:
-            """Perform the requested cancellable operation in a background worker."""
+        def execute(cancel: threading.Event, progress: Callable[[str], None]) -> str | None:
+            """Rebuild the saved index using the shared runtime provider's fingerprint."""
+
+            def rebuild_index(report: Callable[[str], None]) -> str:
+                """Rebuild the compatible vector snapshot and return any fallback reason."""
+                provider, reason = self.get_provider(config, cancel)
+                self.service.rebuild(provider.model_id, cancel)
+                return reason
+
             try:
                 report_photos("Building vector index", 0, 0)
-                JobJournal(self.service.store).execute(
-                    "semantic_rebuild",
-                    "library",
-                    {},
-                    cancel,
-                    lambda report: self.service.rebuild(self.get_provider(config).model_id, cancel),
-                    progress,
+                return JobJournal(self.service.store).execute(
+                    "semantic_rebuild", "library", {}, cancel, rebuild_index, progress
                 )
-                return True
             except CancelledError:
-                return False
+                return None
 
         job = Job(execute)
         report_photos = job.signals.indexing.emit
-        job.signals.result.connect(
-            lambda result: self.show_index_status(
-                "Vector index rebuilt from stored embeddings." if result else "Rebuild cancelled."
-            )
-        )
+
+        def ready(reason: str | None) -> None:
+            """Summarize the rebuild and surface the effective device when it fell back."""
+            if reason is None or job.cancel.is_set():
+                self.show_index_status("Rebuild cancelled.")
+                return
+            message = "Vector index rebuilt from stored embeddings."
+            self.show_index_status(message + (f" Used CPU. {reason}" if reason else ""))
+
+        job.signals.result.connect(ready)
         self.status.setText("Rebuilding persistent vector index…")
         self.indexingStarted.emit(job)
         self.track(job, running=True, indexing=True)
@@ -516,26 +533,30 @@ class SearchView(QWidget):
 
         def execute(
             cancel: threading.Event, progress: Callable[[str], None]
-        ) -> list[SearchHit] | None:
-            """Perform the requested cancellable operation in a background worker."""
+        ) -> tuple[list[SearchHit], str] | None:
+            """Return matching photos and any model device fallback from the worker."""
             try:
                 if not query:
-                    return [
+                    hits = [
                         SearchHit(photo.id, 0.0)
                         for photo in self.service.store.page(limit=limit, filters=filters)
                     ]
-                return self.service.search(
-                    self.get_provider(config), query, filters, cancel, limit, live=live
+                    return hits, ""
+                provider, reason = self.get_provider(config, cancel)
+                return (
+                    self.service.search(provider, query, filters, cancel, limit, live=live),
+                    reason,
                 )
             except CancelledError:
                 return None
 
         job = Job(execute)
 
-        def ready(hits: list[SearchHit] | None) -> None:
+        def ready(result: tuple[list[SearchHit], str] | None) -> None:
             """Apply a completed worker result only to the current view generation."""
-            if hits is None or job.cancel.is_set() or self.closing:
+            if result is None or job.cancel.is_set() or self.closing:
                 return
+            hits, reason = result
             ids = tuple(hit.photo_id for hit in hits)
             scores = {hit.photo_id: hit.score for hit in hits} if query else {}
             if (
@@ -558,6 +579,7 @@ class SearchView(QWidget):
                         else "Metadata filters only; no model inference used."
                     )
                 )
+                + (f" Used CPU. {reason}" if reason else "")
             )
 
         job.signals.result.connect(ready)

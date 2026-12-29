@@ -83,7 +83,7 @@ is not implemented. Durable local AI job recovery is included in Phase 4.
 - [x] Ranked paginated grid/viewer navigation, bounded result limit and explicit relevance-estimate labeling.
 - [x] Explore gallery ranks indexed photos for estimated visual appeal and variety using paired
   OpenCLIP prompts and similarity reranking. It shows recent catalog photos while ranked results
-  are unavailable and uses a temporary CPU fallback when PyTorch cannot access CUDA.
+  are unavailable. Semantic indexing, search, rebuilds and Explore use CPU when CUDA is unavailable.
 - [x] Configurable vocabulary, cosine cutoff and maximum AI-tag suggestions per image.
 - [x] Catalog tag review service, manual tags and protected decisions across reprocessing.
 - [x] Autotags sidebar with paginated photo browsing for AI labels as soon as they match a visible photo.
