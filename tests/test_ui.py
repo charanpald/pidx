@@ -10,6 +10,7 @@ from typing import NoReturn
 import pytest
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import QThreadPool
+from PySide6.QtDBus import QDBusConnection
 from pytestqt.qtbot import QtBot
 from test_core import dataset
 
@@ -17,7 +18,9 @@ from focal.core import scanner
 from focal.core.scanner import scan
 from focal.core.settings import AppConfig
 from focal.database.store import Store
+from focal.ui import desktop_files
 from focal.ui.main_window import MainWindow
+from focal.ui.photo_properties import PhotoProperties
 from focal.ui.photo_viewer import PhotoViewer
 from focal.ui.settings_view import SettingsDialog
 
@@ -143,6 +146,194 @@ def test_viewer_fullscreen_controls(qtbot: QtBot, tmp_path: Path) -> None:
     # Cleanup
     window.close()
     qtbot.waitUntil(lambda: not window.isVisible())
+
+
+def test_open_photo_context_menu_without_face_service(qtbot: QtBot, tmp_path: Path) -> None:
+    """Show file details and EXIF and reuse favorite controls without face indexing."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root, 1)
+    store = Store(tmp_path / "library.sqlite")
+    scan(store, root, tmp_path / "cache", threading.Event())
+    photo = store.page()[0]
+    original = Path(photo.path).read_bytes()
+    viewer = PhotoViewer([photo], 0, store, QThreadPool())
+    qtbot.addWidget(viewer)
+    viewer.show()
+    qtbot.waitUntil(lambda: viewer.current is not None)
+    viewport = viewer.canvas.viewport()
+    point = viewport.rect().center()
+
+    # Act
+    QtWidgets.QApplication.sendEvent(
+        viewport,
+        QtGui.QContextMenuEvent(
+            QtGui.QContextMenuEvent.Reason.Mouse, point, viewport.mapToGlobal(point)
+        ),
+    )
+    menu = viewer.findChild(QtWidgets.QMenu)
+
+    # Assert
+    assert menu is not None and menu.isVisible()
+    actions = {action.text(): action for action in menu.actions() if not action.isSeparator()}
+    assert set(actions) == {
+        "Add favorite",
+        "Copy file path",
+        "File properties…",
+        "Open in external editor…",
+        "Open in file manager",
+        "Fit",
+        "1:1",
+        "Rotate view",
+        "Full screen",
+    }
+
+    # Act
+    menu.close()
+    actions["File properties…"].trigger()
+    properties = viewer.findChild(PhotoProperties)
+
+    # Assert
+    assert properties is not None and properties.isVisible()
+    assert any(label.text() == photo.path for label in properties.findChildren(QtWidgets.QLabel))
+    metadata = properties.findChild(QtWidgets.QPlainTextEdit)
+    assert metadata is not None and metadata.isReadOnly()
+    assert "DateTimeOriginal: 2024:04:12 10:20:30" in metadata.toPlainText()
+    assert Path(photo.path).read_bytes() == original
+
+    # Act
+    properties.close()
+    viewer.photo_menu(point)
+    menu = next(menu for menu in viewer.findChildren(QtWidgets.QMenu) if menu.isVisible())
+    qtbot.keyClick(menu, QtCore.Qt.Key.Key_Down)
+    qtbot.keyClick(menu, QtCore.Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: not viewer.jobs)
+    favorites = store.page(favorites=True)
+
+    # Assert
+    assert [favorite.id for favorite in favorites] == [photo.id]
+    assert viewer.favorite_button.accessibleName() == "Remove favorite"
+
+    # Cleanup
+    viewer.close()
+
+
+def test_external_photo_menu_falls_back_when_portal_is_unavailable(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pass the selected photo to a chosen executable and its folder to the file manager."""
+    # Arrange
+    root = tmp_path / "photos with spaces"
+    dataset(root, 1)
+    store = Store(tmp_path / "library.sqlite")
+    scan(store, root, tmp_path / "cache", threading.Event())
+    photo = store.page()[0]
+    viewer = PhotoViewer([photo], 0, store, QThreadPool())
+    qtbot.addWidget(viewer)
+    viewer.show()
+    qtbot.waitUntil(lambda: viewer.current is not None)
+    launches: list[tuple[str, list[str]]] = []
+    folders: list[QtCore.QUrl] = []
+    executable = str(tmp_path / "test editor")
+
+    def disconnected_bus() -> QDBusConnection:
+        """Simulate a desktop with no portal connection."""
+        return QDBusConnection("unused-pidx-test-bus")
+
+    def choose_file(parent: QtWidgets.QWidget, title: str) -> tuple[str, str]:
+        """Simulate choosing an executable without opening a native chooser."""
+        return executable, ""
+
+    def start_editor(program: str, arguments: list[str]) -> tuple[bool, int]:
+        """Record the process request without opening an editor."""
+        launches.append((program, arguments))
+        return True, 1
+
+    def open_folder(url: QtCore.QUrl) -> bool:
+        """Record the file manager request without opening the folder."""
+        folders.append(url)
+        return True
+
+    monkeypatch.setattr(desktop_files.QDBusConnection, "sessionBus", disconnected_bus)
+    monkeypatch.setattr(desktop_files.QFileDialog, "getOpenFileName", choose_file)
+    monkeypatch.setattr(desktop_files.QProcess, "startDetached", start_editor)
+    monkeypatch.setattr(desktop_files.QDesktopServices, "openUrl", open_folder)
+
+    # Act
+    viewer.photo_menu(viewer.canvas.viewport().rect().center())
+    menu = viewer.findChild(QtWidgets.QMenu)
+    assert menu is not None
+    actions = {action.text(): action for action in menu.actions()}
+    menu.close()
+    actions["Open in external editor…"].trigger()
+    actions["Open in file manager"].trigger()
+
+    # Assert
+    assert launches == [(executable, [photo.path])]
+    assert folders == [QtCore.QUrl.fromLocalFile(str(root))]
+
+    # Cleanup
+    viewer.close()
+
+
+def test_appearance_setting_applies_and_reopens(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Save dark mode through Settings and use its palette when opening pidx again."""
+    # Arrange
+    preferences_path = str(tmp_path / "preferences.ini")
+
+    def settings(organization: str, application: str) -> QtCore.QSettings:
+        """Provide an isolated preference store for each window."""
+        return QtCore.QSettings(preferences_path, QtCore.QSettings.Format.IniFormat)
+
+    selections: list[str] = []
+
+    def save_dark(dialog: SettingsDialog) -> int:
+        """Choose Dark through the Appearance tab and wait for the normal save."""
+        dialog.show()
+        qtbot.waitUntil(lambda: not dialog.jobs)
+        index = next(
+            i for i in range(dialog.tabs.count()) if dialog.tabs.tabText(i) == "Appearance"
+        )
+        dialog.tabs.setCurrentIndex(index)
+        selections.extend(dialog.theme.itemText(i) for i in range(dialog.theme.count()))
+        dialog.theme.setCurrentText("Dark")
+        dialog.accept()
+        qtbot.waitUntil(lambda: dialog.result() == QtWidgets.QDialog.DialogCode.Accepted)
+        return dialog.result()
+
+    monkeypatch.setattr("focal.ui.main_window.QSettings", settings)
+    monkeypatch.setattr(SettingsDialog, "exec", save_dark)
+    store = Store(tmp_path / "library.sqlite")
+    cache = tmp_path / "cache"
+    window = MainWindow(store, cache, AppConfig(monitoring=False))
+    qtbot.addWidget(window)
+    window.show()
+
+    # Act
+    window.settings_dialog()
+    window.settings.sync()
+    saved_theme = settings("focal", "focal").value("theme")
+
+    # Assert
+    assert selections == ["System", "Light", "Dark"]
+    assert saved_theme == "Dark"
+    assert window.palette().color(QtGui.QPalette.ColorRole.Window) == QtGui.QColor("#141615")
+
+    # Act
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible())
+    reopened = MainWindow(store, cache, AppConfig(monitoring=False))
+    qtbot.addWidget(reopened)
+    reopened.show()
+
+    # Assert
+    assert reopened.palette().color(QtGui.QPalette.ColorRole.Window) == QtGui.QColor("#141615")
+
+    # Cleanup
+    reopened.close()
+    qtbot.waitUntil(lambda: not reopened.isVisible())
 
 
 def test_sidebar_toggle_preserves_current_view(qtbot: QtBot, tmp_path: Path) -> None:

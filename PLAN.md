@@ -352,8 +352,9 @@ optional ExifTool, face recognition and semantic indexing.
 
 The photo viewer opens inside the main window and its Back button returns to the same gallery.
 It shows the image and Previous, Next, Fit, 1:1, Rotate view and Favorite.
-Ratings and album assignment are available from the library grid. Metadata, face boxes and
-tag review are no longer shown in the viewer.
+Ratings and album assignment are available from the library grid. The viewer's right-click menu
+shows indexed file properties and EXIF, opens the photo in a chosen editor, or reveals it in the
+desktop file manager. Tag review remains in the library views.
 
 ## Background AI indexing
 
@@ -373,6 +374,8 @@ photo checks. Model preparation, face grouping and vector-index builds show acti
 - [x] Full-screen photo viewer with F11 and Escape support.
 - [x] Collapsible library sidebar with a saved visibility preference.
 - [x] Settings dialog with grouped controls and palette-aware styling.
+- [x] Settings → Appearance offers persistent System, Light and Dark themes.
+- [x] Right-click the open photo for favorite, file path and view controls, plus person renaming on a face.
 
 ## Catalog Trash recovery
 

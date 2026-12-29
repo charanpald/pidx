@@ -26,7 +26,9 @@ from focal.ai.faces import FaceCard, FaceService
 from focal.core.images import decode_image
 from focal.core.jobs import Job
 from focal.database.store import Photo, Store
+from focal.ui.desktop_files import open_in_editor, reveal_in_file_manager
 from focal.ui.icons import ui_icon
+from focal.ui.photo_properties import PhotoProperties
 
 
 class Canvas(QGraphicsView):
@@ -132,6 +134,7 @@ class PhotoViewer(QtWidgets.QWidget):
         self.face_job: Job | None = None
         self.face_regions: list[FaceRegion] = []
         self.favorite_changes: dict[int, bool] = {}
+        self.toolbar_icons: dict[QPushButton, str] = {}
         self.photos, self.position, self.store, self.pool = photos, position, store, pool
         self.browse = browse
         self.current: Photo | None = None
@@ -153,6 +156,7 @@ class PhotoViewer(QtWidgets.QWidget):
         toolbar.setSpacing(6)
         if embedded:
             self.back_button = QPushButton(ui_icon("back", self.palette()), "Back")
+            self.toolbar_icons[self.back_button] = "back"
             self.back_button.setToolTip("Return to thumbnails (Escape)")
             self.back_button.clicked.connect(self.backRequested)
             toolbar.addWidget(self.back_button)
@@ -160,10 +164,10 @@ class PhotoViewer(QtWidgets.QWidget):
         self.canvas = Canvas(self.scene)
         self.canvas.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         self.canvas.setBackgroundBrush(QtGui.QColor("#0f1210"))
+        self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(self.photo_menu)
         if self.face_service is not None:
             self.canvas.viewport().setMouseTracking(True)
-            self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            self.canvas.customContextMenuRequested.connect(self.face_menu)
         self.canvas.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.canvas.highlight_face(None)
         self.canvas.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -180,13 +184,16 @@ class PhotoViewer(QtWidgets.QWidget):
             if glyph == "fit":
                 toolbar.addStretch(1)
             button = QPushButton(ui_icon(glyph, self.palette()), title)
+            self.toolbar_icons[button] = glyph
             button.clicked.connect(callback)
             toolbar.addWidget(button)
         self.fullscreen_button = QPushButton(ui_icon("fullscreen", self.palette()), "Full screen")
+        self.toolbar_icons[self.fullscreen_button] = "fullscreen"
         self.fullscreen_button.setToolTip("Toggle full screen (F11)")
         self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
         toolbar.addWidget(self.fullscreen_button)
         self.favorite_button = QPushButton(ui_icon("star", self.palette()), "Favorite")
+        self.toolbar_icons[self.favorite_button] = "star"
         self.favorite_button.setEnabled(False)
         self.favorite_button.clicked.connect(self.favorite)
         toolbar.addStretch(1)
@@ -218,10 +225,14 @@ class PhotoViewer(QtWidgets.QWidget):
         )
 
     def changeEvent(self, event: QEvent) -> None:
-        """Update fullscreen feedback for standalone viewer windows."""
+        """Keep fullscreen feedback and painted toolbar icons in sync with the window."""
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             self.update_fullscreen_button()
+        elif event.type() == QEvent.Type.PaletteChange:
+            for button, glyph in self.toolbar_icons.items():
+                active = button.property("active") is True
+                button.setIcon(ui_icon(glyph, self.palette(), accent=active, filled=active))
 
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
         """Exit fullscreen on Escape, then return to the gallery on the next Escape."""
@@ -370,16 +381,36 @@ class PhotoViewer(QtWidgets.QWidget):
         self.face_job = job
         self.submit_read(job)
 
-    def face_menu(self, point: QPoint) -> None:
-        """Offer a group rename for the face at this viewport position."""
-        region = self.canvas.face_at(point)
-        if region is None or region.face.person_id is None:
+    def photo_menu(self, point: QPoint) -> None:
+        """Offer actions for the loaded photo and rename a face group when hit."""
+        photo = self.current
+        if photo is None:
             return
-        face = region.face
         menu = QMenu(self)
-        menu.addAction(
-            "Change person name…", lambda: self.personNameRequested.emit(face.person_id, face.name)
+        region = self.canvas.face_at(point)
+        if region is not None and region.face.person_id is not None:
+            person_id, name = region.face.person_id, region.face.name
+            menu.addAction(
+                "Change person name…", lambda: self.personNameRequested.emit(person_id, name)
+            )
+            menu.addSeparator()
+        favorite = menu.addAction(
+            "Remove favorite" if photo.favorite else "Add favorite", self.favorite
         )
+        favorite.setEnabled(not self.busy)
+        menu.addAction(
+            "Copy file path", lambda: QtWidgets.QApplication.clipboard().setText(photo.path)
+        )
+        menu.addAction("File properties…", lambda: PhotoProperties(photo, self).open())
+        menu.addAction("Open in external editor…", lambda: open_in_editor(self, Path(photo.path)))
+        menu.addAction(
+            "Open in file manager", lambda: reveal_in_file_manager(self, Path(photo.path))
+        )
+        menu.addSeparator()
+        menu.addAction("Fit", self.fit)
+        menu.addAction("1:1", self.actual_size)
+        menu.addAction("Rotate view", self.rotate)
+        menu.addAction(self.fullscreen_button.text(), self.toggle_fullscreen)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.canvas.viewport().mapToGlobal(point))
 

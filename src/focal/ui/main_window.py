@@ -610,7 +610,10 @@ class MainWindow(QMainWindow):
 
     def settings_dialog(self) -> None:
         """Open advanced settings and apply accepted changes or a staged restore restart."""
-        dialog = SettingsDialog(self.store, self.cache, self.busy, self.set_maintenance, self)
+        theme = str(self.settings.value("theme", "System"))
+        dialog = SettingsDialog(
+            self.store, self.cache, self.busy, self.set_maintenance, self, theme=theme
+        )
 
         def semantic_settings() -> None:
             """Open paired-encoder setup only after semantic work has settled."""
@@ -642,6 +645,10 @@ class MainWindow(QMainWindow):
         else:
             self.set_maintenance(False)
             if accepted:
+                selected_theme = dialog.theme.currentText()
+                if selected_theme != theme:
+                    self.settings.setValue("theme", selected_theme)
+                    self.apply_theme()
                 old_cache = self.cache
                 self.apply_config(dialog.config)
                 for folder in dialog.added_folders:
@@ -695,8 +702,11 @@ class MainWindow(QMainWindow):
         self.run_task(job)
 
     def apply_theme(self) -> None:
-        """Apply the palette, stylesheet, and icons for the current desktop color scheme."""
-        dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        """Apply the saved light or dark override, falling back to the desktop color scheme."""
+        theme = self.settings.value("theme", "System")
+        dark = theme == "Dark" or (
+            theme != "Light" and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        )
         palette = QApplication.style().standardPalette()
         for role, light, night in (
             (QPalette.ColorRole.Window, "#f7f7f5", "#141615"),

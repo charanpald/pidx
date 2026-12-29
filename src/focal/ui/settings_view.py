@@ -12,6 +12,7 @@ from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -40,7 +41,7 @@ from focal.ui.accessibility import label_controls
 
 
 class SettingsDialog(QDialog):
-    """Manage worker limits, library watches, caches, backups, and local job retries."""
+    """Manage appearance, library watches, worker limits, caches, and local jobs."""
 
     folderRemoved = Signal(str, bool)
     faceSettingsRequested = Signal()
@@ -56,6 +57,8 @@ class SettingsDialog(QDialog):
         busy: Callable[[], bool],
         maintenance: Callable[[bool], None],
         parent: QtWidgets.QWidget | None = None,
+        *,
+        theme: str = "System",
     ) -> None:
         """Build advanced controls around injected busy/maintenance guards and local storage."""
         super().__init__(parent)
@@ -82,6 +85,12 @@ class SettingsDialog(QDialog):
         layout.addWidget(title)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
+        appearance = QWidget()
+        appearance_form = QFormLayout(appearance)
+        self.theme = QComboBox()
+        self.theme.addItems(["System", "Light", "Dark"])
+        self.theme.setCurrentIndex(max(0, self.theme.findText(theme)))
+        appearance_form.addRow("Theme", self.theme)
         general = QWidget()
         general_layout = QVBoxLayout(general)
         general_layout.setSpacing(12)
@@ -249,6 +258,7 @@ class SettingsDialog(QDialog):
         retry.clicked.connect(self.retry)
         row.addWidget(retry)
         jobs_layout.addLayout(row)
+        self.tabs.addTab(appearance, "Appearance")
         self.tabs.addTab(jobs_page, "Jobs")
         self.status = QLabel("Loading settings…")
         self.status.setWordWrap(True)
