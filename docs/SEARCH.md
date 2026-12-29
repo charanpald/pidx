@@ -97,8 +97,11 @@ Changing checkpoints requires new image embeddings for that model unless pidx al
 
 ## Explore
 
-Open **Explore** in the sidebar to browse recent catalog photos. When a local semantic model has
-indexed photos, Explore ranks up to 200 of them for estimated visual appeal and variety.
+Open **Explore** in the sidebar to browse up to 200 indexed photos ranked for estimated visual
+appeal and variety. Explore uses the local model to exclude likely text-heavy images such as
+forwarded greeting cards, posters and message screenshots. It estimates text prominence by
+comparing image embeddings with text-heavy and ordinary-photo prompts, so small signs or captions
+can still appear. Unindexed photos are available in **Recently Added** and **All Photos**.
 Use **Search & tag settings** in Explore to enable a local model and **Index library** to start
 or retry the shared semantic indexing pass. **Refresh** recomputes the ranking from saved embeddings.
 **Cancel ranking** keeps the current gallery.

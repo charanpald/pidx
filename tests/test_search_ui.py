@@ -440,8 +440,8 @@ def test_search_and_explore_while_embeddings_are_committed(
         qtbot.waitUntil(lambda: not explore.jobs and not explore.model.fetching)
 
         # Assert
-        assert explore.model.total == 4
-        assert explore.model.ranked_ids is None
+        assert explore.model.total == 0
+        assert explore.model.ranked_ids == ()
         assert "Use Index library" in explore.status.text()
 
         # Act

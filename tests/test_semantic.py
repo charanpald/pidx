@@ -622,3 +622,57 @@ def test_explore_varies_top_results_and_excludes_ineligible_photos(
     # Assert
     assert refreshed == [ranked[3]]
     assert provider.images == 4
+
+
+@pytest.mark.parametrize("backend", ["live", "snapshot", "faiss"])
+def test_explore_excludes_text_heavy_images_before_filling_candidate_pool(
+    tmp_path: Path, backend: str
+) -> None:
+    """Keep lower-ranked ordinary photos in Explore even when forwarded cards dominate the top hits."""
+    # Arrange
+    if backend == "faiss":
+        pytest.importorskip("faiss")
+    root = tmp_path / "photos"
+    dataset(root, 6)
+    store = Store(tmp_path / "db")
+    cancel = threading.Event()
+    scan(store, root, tmp_path / "cache", cancel)
+    service = SemanticService(store, use_faiss=backend == "faiss")
+
+    class ForwardedCardProvider(ExploreCLIP):
+        """Give synthetic cards the highest appeal while making them distinctly text-heavy."""
+
+        def encode_image(self, image: Image.Image) -> tuple[float, ...]:
+            """Use the fixture's red channel to separate four cards from two camera photos."""
+            self.images += 1
+            pixel = image.getpixel((0, 0))
+            assert isinstance(pixel, tuple)
+            return (1.0, 0.0) if pixel[0] < 105 else (0.7, 0.7)
+
+        def encode_text(self, texts: list[str]) -> list[tuple[float, ...]]:
+            """Separate text-heavy prompts from natural-photo prompts in the fixture's model space."""
+            return [
+                (
+                    (0.7, 0.7)
+                    if prompt.startswith(
+                        ("a natural camera", "an everyday photograph", "a candid photograph")
+                    )
+                    else vector
+                )
+                for prompt, vector in zip(texts, super().encode_text(texts), strict=True)
+            ]
+
+    provider = ForwardedCardProvider()
+    service.index(provider, SemanticConfig(auto_tags=False), cancel)
+    filenames = {photo.id: photo.filename for photo in store.page()}
+
+    # Act
+    ranked = service.explore(provider, cancel, limit=1, live=backend == "live")
+    unfiltered = service.search(provider, "appeal", SearchFilters(), cancel, limit=6)
+
+    # Assert
+    assert [filenames[hit.photo_id] for hit in ranked] == ["image-4.jpg"]
+    assert {filenames[hit.photo_id] for hit in unfiltered[:4]} == {
+        f"image-{number}.jpg" for number in range(4)
+    }
+    assert provider.images == 6

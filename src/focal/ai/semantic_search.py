@@ -8,7 +8,8 @@ import json
 import logging
 import threading
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from functools import partial
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -16,7 +17,7 @@ from sqlalchemy import select, update
 
 from focal.ai.clustering import cosine, normalize
 from focal.ai.embeddings import EmbeddingProvider, SemanticConfig
-from focal.ai.explore import appeal_query, diversify
+from focal.ai.explore import diversify, explore_queries, include_explore_vector
 from focal.ai.vector_index import SearchHit, VectorIndex, VectorRecord, check_cancel
 from focal.core.search import SearchFilters
 from focal.database.store import ImageEmbedding, Photo, Store
@@ -283,6 +284,7 @@ class SemanticService:
         allowed: set[int] | None = None,
         *,
         keep_vectors: bool = False,
+        include_vector: Callable[[Sequence[float]], bool] | None = None,
     ) -> list[tuple[SearchHit, tuple[float, ...]]]:
         """Rank committed vectors, optionally keeping only the winners for reranking."""
         if not 1 <= limit <= 1000:
@@ -303,6 +305,8 @@ class SemanticService:
                 continue
             if len(vector) != len(query):
                 raise ValueError("Text and image encoders have incompatible dimensions")
+            if include_vector is not None and not include_vector(vector):
+                continue
             entry = (cosine(query, vector), -record.photo_id, vector if keep_vectors else ())
             if len(heap) < limit:
                 heapq.heappush(heap, entry)
@@ -321,7 +325,7 @@ class SemanticService:
         *,
         live: bool = False,
     ) -> list[SearchHit]:
-        """Rerank a bounded set for variety from the snapshot or committed live embeddings."""
+        """Exclude likely text-heavy images before ranking and diversifying Explore photos."""
         if not 1 <= limit <= 200:
             raise ValueError("Explore result limit must be 1–200")
         check_cancel(cancel)
@@ -332,15 +336,21 @@ class SemanticService:
                 return []
         with self.inference_lock:
             check_cancel(cancel)
-            query = appeal_query(provider)
+            query, text_contrast = explore_queries(provider)
+        include_vector = partial(include_explore_vector, text_contrast)
         if live:
             saved = self._saved_candidates(
-                provider.model_id, query, limit * 3, cancel, keep_vectors=True
+                provider.model_id,
+                query,
+                limit * 3,
+                cancel,
+                keep_vectors=True,
+                include_vector=include_vector,
             )
             candidates = [hit for hit, _ in saved]
             vectors = {hit.photo_id: vector for hit, vector in saved}
         else:
-            candidates = index.search(query, limit * 3, cancel)
+            candidates = index.search(query, limit * 3, cancel, include_vector=include_vector)
             vectors = index.vectors_for({hit.photo_id for hit in candidates}, cancel)
         return diversify(candidates, vectors, limit, cancel)
 

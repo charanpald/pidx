@@ -13,7 +13,7 @@ import shutil
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from pathlib import Path
@@ -260,8 +260,10 @@ class VectorIndex:
         limit: int,
         cancel: threading.Event,
         allowed: set[int] | None = None,
+        *,
+        include_vector: Callable[[Sequence[float]], bool] | None = None,
     ) -> list[SearchHit]:
-        """Retrieve local relevance estimates constrained by independent metadata filters."""
+        """Retrieve relevance estimates with optional photo ID and embedding filters."""
         if not 1 <= limit <= 1000:
             raise ValueError("Result limit must be 1–1000")
         query = normalize(query)
@@ -281,6 +283,13 @@ class VectorIndex:
                     for score, pid in zip(scores[0], ids[0], strict=True)
                     if pid >= 0 and (allowed is None or int(pid) in allowed)
                 ]
+                if include_vector is not None:
+                    matches = []
+                    for hit in hits:
+                        check_cancel(cancel)
+                        if include_vector(self.loaded.reconstruct(hit.photo_id).tolist()):
+                            matches.append(hit)
+                    hits = matches
                 if len(hits) >= limit or size == self.loaded.ntotal:
                     return sorted(hits, key=lambda hit: (-hit.score, hit.photo_id))[:limit]
                 size = min(self.loaded.ntotal, size * 2)
@@ -292,6 +301,8 @@ class VectorIndex:
                 check_cancel(cancel)
                 photo_id, vector = json.loads(line)
                 if allowed is not None and photo_id not in allowed:
+                    continue
+                if include_vector is not None and not include_vector(vector):
                     continue
                 entry = (cosine(query, vector), -photo_id)
                 if len(heap) < limit:

@@ -1100,7 +1100,7 @@ class MainWindow(QMainWindow):
             self.import_refresh.start()
             return
         if self.extra_section == "Explore":
-            # Recent photos update during the scan. Ranked results keep their current order.
+            # Update visibility for ranked photos without showing unclassified imports.
             model = self.explore_view.model
         elif self.extra_section:
             view = self.extra_views[self.extra_section]

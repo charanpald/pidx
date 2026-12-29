@@ -81,9 +81,9 @@ is not implemented. Durable local AI job recovery is included in Phase 4.
 - [x] Search view with natural-language concepts and independent SQL filters for named people, inclusive
   dates, GPS bounds, accepted/manual tags, favorites, camera make/model and album membership.
 - [x] Ranked paginated grid/viewer navigation, bounded result limit and explicit relevance-estimate labeling.
-- [x] Explore gallery ranks indexed photos for estimated visual appeal and variety using paired
-  OpenCLIP prompts and similarity reranking. It shows recent catalog photos while ranked results
-  are unavailable. Semantic indexing, search, rebuilds and Explore use CPU when CUDA is unavailable.
+- [x] Explore gallery filters likely text-heavy images and ranks indexed photos for estimated visual
+  appeal and variety using paired OpenCLIP prompts and similarity reranking. Semantic indexing,
+  search, rebuilds and Explore use CPU when CUDA is unavailable.
 - [x] Configurable vocabulary, cosine cutoff and maximum AI-tag suggestions per image.
 - [x] Catalog tag review service, manual tags and protected decisions across reprocessing.
 - [x] Autotags sidebar with paginated photo browsing for AI labels as soon as they match a visible photo.

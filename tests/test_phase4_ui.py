@@ -84,10 +84,8 @@ def test_all_phase_four_sections_are_enabled_and_browse(
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=5000)
 
 
-def test_explore_shows_catalog_photos_without_a_semantic_model(
-    qtbot: QtBot, tmp_path: Path
-) -> None:
-    """Open Explore from the sidebar and browse available photos before local AI setup."""
+def test_explore_requires_embeddings_to_filter_catalog_photos(qtbot: QtBot, tmp_path: Path) -> None:
+    """Keep unclassified photos out of Explore while retaining ordinary library browsing."""
     # Arrange
     root, cache = tmp_path / "photos", tmp_path / "cache"
     dataset(root, 4)
@@ -110,8 +108,16 @@ def test_explore_shows_catalog_photos_without_a_semantic_model(
 
         # Assert
         assert explore.grid.isVisible()
-        assert [photo.id for photo in explore.model.photos] == [photo.id for photo in available]
-        assert "Recent photos" in explore.status.text()
+        assert explore.model.ranked_ids == ()
+        assert explore.model.total == 0
+        assert "Enable a local semantic model" in explore.status.text()
+
+        # Act
+        window.sidebar.setCurrentRow(names.index("All Photos"))
+        qtbot.waitUntil(lambda: not window.model.fetching and window.model.total == len(available))
+
+        # Assert
+        assert [photo.id for photo in window.model.photos] == [photo.id for photo in available]
     finally:
         # Cleanup
         window.close()

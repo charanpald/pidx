@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from focal.ai.clustering import cosine, normalize
@@ -19,6 +20,17 @@ _NEGATIVE = (
     "a poorly composed photograph",
     "a blurry, poorly lit photograph",
 )
+_TEXT_HEAVY = (
+    "a forwarded holiday greeting card with large blocks of text",
+    "a poster or announcement dominated by lettering and typography",
+    "a screenshot or document with writing covering most of the image",
+)
+_PHOTOGRAPHIC = (
+    "a natural camera photograph of people or scenery without text overlays",
+    "an everyday photograph with at most a small incidental sign or some text",
+    "a candid photograph whose subjects and surroundings fill the frame",
+)
+_TEXT_MARGIN = 0.03
 
 
 @dataclass(frozen=True)
@@ -29,20 +41,34 @@ class ExploreResult:
     fallback_reason: str = ""
 
 
-def appeal_query(provider: EmbeddingProvider) -> tuple[float, ...]:
-    """Build one contrastive query from positive and negative photo prompts."""
-    vectors = [normalize(vector) for vector in provider.encode_text([*_POSITIVE, *_NEGATIVE])]
-    if len(vectors) != len(_POSITIVE) + len(_NEGATIVE):
-        raise ValueError("Text encoder returned the wrong number of Explore embeddings")
-    positive, negative = vectors[: len(_POSITIVE)], vectors[len(_POSITIVE) :]
-    return normalize(
-        [
-            sum(good) / len(positive) - sum(poor) / len(negative)
-            for good, poor in zip(
-                zip(*positive, strict=True), zip(*negative, strict=True), strict=True
-            )
-        ]
+def _contrast(
+    positive: list[tuple[float, ...]], negative: list[tuple[float, ...]]
+) -> tuple[float, ...]:
+    """Subtract the mean negative prompt embedding from the mean positive embedding."""
+    return tuple(
+        sum(good) / len(positive) - sum(poor) / len(negative)
+        for good, poor in zip(zip(*positive, strict=True), zip(*negative, strict=True), strict=True)
     )
+
+
+def explore_queries(provider: EmbeddingProvider) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Encode appeal and text-heavy comparisons using the same paired local text encoder."""
+    prompts = [*_POSITIVE, *_NEGATIVE, *_TEXT_HEAVY, *_PHOTOGRAPHIC]
+    vectors = [normalize(vector) for vector in provider.encode_text(prompts)]
+    if len(vectors) != len(prompts):
+        raise ValueError("Text encoder returned the wrong number of Explore embeddings")
+    appeal_end = len(_POSITIVE) + len(_NEGATIVE)
+    text_end = appeal_end + len(_TEXT_HEAVY)
+    appeal = normalize(_contrast(vectors[: len(_POSITIVE)], vectors[len(_POSITIVE) : appeal_end]))
+    text = _contrast(vectors[appeal_end:text_end], vectors[text_end:])
+    if len(appeal) != len(text):
+        raise ValueError("Text encoder returned incompatible Explore embedding dimensions")
+    return appeal, text
+
+
+def include_explore_vector(text_contrast: tuple[float, ...], vector: Sequence[float]) -> bool:
+    """Allow images unless the text-heavy prompts win by a clear mean cosine margin."""
+    return cosine(text_contrast, vector) <= _TEXT_MARGIN
 
 
 def diversify(
