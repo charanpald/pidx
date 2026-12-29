@@ -22,7 +22,7 @@ people and manual corrections remain accessible. Some older InsightFace releases
 Python development headers; use a release compatible with your Python version. The implementation
 was exercised with InsightFace 2.1 and ONNX Runtime 1.32.0 on Python 3.14.9.
 
-Open **People → Face settings** and choose one of the three presets:
+Open **Settings → People → Face settings** and choose one of the three presets:
 
 | Preset | Intended tradeoff | Pinned archive download |
 | --- | --- | --- |
@@ -82,14 +82,14 @@ when offered by the selected build. Both runtime wheels install the same Python 
 single runtime distribution. The `insightface` package metadata may still request the CPU wheel.
 After upgrading face dependencies, check that they have not reinstalled it.
 
-Restart pidx, open **People → Face settings**, choose **CUDA** and save.
+Restart pidx, open **Settings → People → Face settings**, choose **CUDA** and save.
 pidx loads locally installed CUDA libraries when the runtime supports it and reports an error if
 either face model session starts without the CUDA provider. Choose **CPU** in the same settings to
 use CPU inference.
 
 ## Minimum faces per person
 
-**People → Face settings → Minimum faces per person** defaults to **3**. Automatic people groups
+**Settings → People → Face settings → Minimum faces per person** defaults to **3**. Automatic people groups
 with fewer than three current, non-ignored detections are hidden from the normal People list and
 person-photo filters. Missing photos, stale detection versions and manually
 ignored faces do not count. The limit applies to detections of a person across the library, not the
@@ -102,7 +102,7 @@ existing groups. Old settings without this option receive the default of three.
 
 Named people and groups with a non-ignored, manually confirmed/corrected face are kept visible even
 below the minimum. This protects user corrections. Manual ignores remain ignored when the minimum
-changes. Enable **Show ignored groups** in People to review small groups. Their face thumbnails are
+changes. Enable **Show ignored groups** in **Settings → People** and save to review small groups. Their face thumbnails are
 labeled **Below minimum**. Naming, confirming, assigning or explicitly restoring faces can keep a small
 group visible. Automatic suppression does not delete detections or modify originals.
 
@@ -115,15 +115,16 @@ and each group's face matches page through up to 100 items at a time. Double-cli
 or select it and press **Enter** to open its faces in descending photo capture-date order.
 Choose **Back to People** to return to the group gallery. To merge two groups, drag one
 onto the group you want to keep, then confirm the destination.
-Select a person and choose **Hide person** to remove them from People and person-photo filters.
-To reverse it, enable **Show ignored groups**, select the hidden person, and choose **Restore person**.
+Right-click a group for its face matches, photos, and group corrections. Choose **Hide person** to
+remove the group from People and person-photo filters. To reverse it, enable **Show ignored groups**
+in **Settings → People**, save, then right-click the hidden group and choose **Restore person**.
 Hiding keeps the person's name, face assignments and corrections. New matches can continue to be
 assigned to the hidden person.
 
 Select one or more face thumbnails to use the correction controls. Double-click a face thumbnail to
 open its full photo.
 
-- In the group gallery, select a group and choose **Rename…** or press **F2**. Press **Enter**
+- In the group gallery, right-click a group and choose **Rename…**, or select it and press **F2**. Press **Enter**
   to save or **Escape** to cancel. Renaming confirms the group’s existing detections. Future automatic matches
   remain suggestions until reviewed. If the name matches an existing group regardless of
   capitalization, pidx asks before merging into that group. If several groups match, choose
@@ -140,9 +141,9 @@ open its full photo.
   as merged history. You can correct an overly broad merge by selecting faces and splitting them.
 - **Ignore** keeps a face detection but excludes it from grouping and photo filters. Enable
   **Include ignored** to see it again, then **Restore** to retain its original confirmed assignment.
-- **Photos** opens the paginated photo grid filtered to that identity. The back control returns to People.
+- **View photos** opens the paginated photo grid filtered to that identity. The back control returns to People.
 
-**Regroup suggestions** recomputes only unlocked memberships using the current cosine threshold.
+**Settings → People → Regroup suggestions** recomputes only unlocked memberships using the current cosine threshold.
 Confirmed, named, split, merged, rejected and ignored corrections are retained. Anonymous suggestion
 IDs may change during regrouping. A higher threshold is more conservative; tune it on your own library.
 Two different detections from the same image are not automatically assigned to one person.
@@ -163,7 +164,7 @@ Original photos remain untouched.
 Each model space is fingerprinted from both ONNX files, the InsightFace version, detection threshold
 and pidx preprocessing version. Incompatible spaces are never compared. Unchanged images, including
 images without faces, reuse completed results. Missing/corrupt assets are regenerated while preserving
-existing correction rows. Failed images are not marked complete and retry on the next Find faces.
+existing correction rows. Failed images are not marked complete and retry on the next **Find faces** run.
 
 Changed photo checksums or model fingerprints create new detection versions. Old face rows and their
 corrections remain archived; they are not blindly transferred to new boxes/model spaces. The currently
@@ -174,8 +175,9 @@ Cancellation stops between photos/candidates; one ongoing model load or inferenc
 Completed per-photo transactions survive cancellation or restart. Interrupted local indexing jobs
 resume while a compatible model is enabled and indexing is active. Use **Pause AI indexing** in
 the main toolbar to pause both face and object indexing after the current inference. Your pause
-setting survives restart. **Resume AI indexing** continues from completed work. Use **Find faces**
-or **Settings → Jobs** to retry a failed or explicitly cancelled job. Model downloads never automatically resume. See
+setting survives restart. **Resume AI indexing** continues from completed work. Use **Settings → People → Find faces**
+or **Settings → Jobs** to retry a failed or explicitly cancelled job. Use **Cancel face indexing** in **Settings → People** to stop a running face job.
+Model downloads never automatically resume. See
 [the library guide](LIBRARY.md) for monitoring, catalog Trash and protected backups.
 Normal errors/cancellation clean uncommitted assets; a forced process kill can leave unreferenced files.
 There is no automatic biometric-data purge. Model downloads require the explicit setup action described above.

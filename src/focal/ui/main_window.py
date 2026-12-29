@@ -410,8 +410,9 @@ class MainWindow(QMainWindow):
         self.search_view.query.setFocus()
 
     def apply_config(self, config: AppConfig) -> None:
-        """Apply saved worker limits and cache preferences before refreshing folder monitoring."""
+        """Apply saved worker, cache and People preferences before refreshing folder monitoring."""
         self.config = config
+        self.people_view.set_show_ignored_groups(config.show_ignored_groups)
         self.pool.setMaxThreadCount(config.workers)
         self.scan_pool.setMaxThreadCount(config.scan_workers)
         self.cache = (
@@ -611,17 +612,6 @@ class MainWindow(QMainWindow):
         """Open advanced settings and apply accepted changes or a staged restore restart."""
         dialog = SettingsDialog(self.store, self.cache, self.busy, self.set_maintenance, self)
 
-        def face_settings() -> None:
-            """Open face setup only after serialized face work has settled."""
-            if self.people_view.loaded_config and not self.people_view.jobs:
-                self.people_view.settings()
-            else:
-                QMessageBox.information(
-                    dialog,
-                    "Face recognition is busy",
-                    "Wait for face work to finish or cancel it in People before changing models.",
-                )
-
         def semantic_settings() -> None:
             """Open paired-encoder setup only after semantic work has settled."""
             if self.search_view.loaded_config and not self.search_view.jobs:
@@ -634,7 +624,14 @@ class MainWindow(QMainWindow):
                 )
 
         dialog.folderRemoved.connect(self.folder_removed)
-        dialog.faceSettingsRequested.connect(face_settings)
+        dialog.faceSettingsRequested.connect(lambda: self.people_view.settings(dialog))
+        dialog.findFacesRequested.connect(self.people_view.start_index)
+        dialog.regroupFacesRequested.connect(lambda: self.people_view.start_index(regroup=True))
+        dialog.cancelFacesRequested.connect(self.people_view.cancel)
+        self.people_view.jobControlsChanged.connect(dialog.update_face_job_controls)
+        self.people_view.statusChanged.connect(dialog.face_status.setText)
+        dialog.update_face_job_controls(*self.people_view.job_controls())
+        dialog.face_status.setText(self.people_view.status.text())
         dialog.semanticSettingsRequested.connect(semantic_settings)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         if dialog.restart:

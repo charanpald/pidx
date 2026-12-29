@@ -211,7 +211,7 @@ def test_show_ignored_groups_allows_review_and_confirmation(
     qtbot.addWidget(view)
     view.show()
     qtbot.waitUntil(lambda: view.people.count() == 1)
-    view.show_ignored_groups.setChecked(True)
+    view.set_show_ignored_groups(True)
     qtbot.waitUntil(lambda: view.people.count() == 2)
     index = next(i for i, person in enumerate(view.people_records) if person.count == 2)
 
@@ -226,7 +226,7 @@ def test_show_ignored_groups_allows_review_and_confirmation(
     view.faces.item(0).setSelected(True)
     view.confirm()
     qtbot.waitUntil(lambda: not view.mutations)
-    view.show_ignored_groups.setChecked(False)
+    view.set_show_ignored_groups(False)
     qtbot.waitUntil(lambda: view.people.count() == 2 and not view.jobs)
     view.close()
 

@@ -12,10 +12,12 @@ from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, Qt
 from PySide6.QtGui import QContextMenuEvent, QDropEvent, QHelpEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QInputDialog,
     QLineEdit,
     QMenu,
     QMessageBox,
+    QPushButton,
     QToolTip,
 )
 from pytestqt.qtbot import QtBot
@@ -27,12 +29,33 @@ from focal.ai.faces import FaceService
 from focal.ai.models import Detection, FaceConfig, save_config
 from focal.core.scanner import scan
 from focal.core.search import SearchFilters
+from focal.core.settings import AppConfig, load_app_config
 from focal.database.store import Face, Photo, Store
 from focal.ui.face_settings import FaceSettings
 from focal.ui.index_progress import IndexProgress
 from focal.ui.main_window import MainWindow
 from focal.ui.people_view import PERSON_DRAG_FORMAT, PeopleView
 from focal.ui.photo_viewer import PhotoViewer
+from focal.ui.settings_view import SettingsDialog
+
+
+def open_group_menu(view: PeopleView, row: int) -> QMenu:
+    """Send a right-click context request to a group card and return its visible menu."""
+    viewport = view.people.viewport()
+    position = view.people.visualItemRect(view.people.item(row)).center()
+    QApplication.sendEvent(
+        viewport,
+        QContextMenuEvent(QContextMenuEvent.Reason.Mouse, position, viewport.mapToGlobal(position)),
+    )
+    menu = next((menu for menu in view.people.findChildren(QMenu) if menu.isVisible()), None)
+    assert menu is not None
+    return menu
+
+
+def trigger_group_action(menu: QMenu, label: str) -> None:
+    """Invoke a labeled menu action and dismiss the synthetic popup."""
+    next(action for action in menu.actions() if action.text() == label).trigger()
+    menu.close()
 
 
 def test_people_shows_committed_groups_before_indexing_finishes(
@@ -114,7 +137,7 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     qtbot.waitUntil(lambda: view.loaded_config)
 
     # Assert
-    assert not view.index_button.isEnabled()
+    assert not view.job_controls()[1]
 
     # Arrange
     view.config_ready(replace(FaceConfig(minimum_faces=1), enabled=True))
@@ -173,7 +196,7 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     assert not view.mutations
 
     # Act
-    view.rename_button.click()
+    trigger_group_action(open_group_menu(view, 0), "Rename…")
     editor = view.people.findChild(QLineEdit)
     assert editor is not None
     qtbot.keyClicks(editor, "Alice")
@@ -342,8 +365,11 @@ def test_people_photos_filter_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     assert groups.currentItem() is group
     assert not faces.isVisible()
 
+    # Arrange
+    groups.setCurrentRow(0)
+
     # Act
-    people_view.browse_button.click()
+    trigger_group_action(open_group_menu(people_view, 1), "View photos")
     qtbot.waitUntil(lambda: window.model.total == 2)
 
     # Assert
@@ -433,10 +459,10 @@ def test_missing_optional_dependencies_disable_detection(
     view.config_ready(replace(FaceConfig(minimum_faces=1), enabled=True))
 
     # Assert
-    assert not view.index_button.isEnabled()
+    assert not view.job_controls()[1]
     assert "unavailable" in view.status.text()
     # Existing catalog corrections and pure-local regrouping do not require inference packages.
-    assert view.regroup_button.isEnabled()
+    assert view.job_controls()[2]
 
     # Act
     view.start_index()
@@ -475,7 +501,7 @@ def test_hide_person_preserves_corrections_and_can_be_undone(qtbot: QtBot, tmp_p
     qtbot.waitUntil(lambda: not view.jobs and view.selected is not None)
 
     # Act
-    view.person_visibility.click()
+    trigger_group_action(open_group_menu(view, 0), "Hide person")
     qtbot.waitUntil(lambda: not view.jobs and view.people.count() == 1)
     service.cluster(0.7, cancel, regroup=True)
     filtered = store.page(filters=SearchFilters(person="Hidden identity"))
@@ -490,20 +516,22 @@ def test_hide_person_preserves_corrections_and_can_be_undone(qtbot: QtBot, tmp_p
     ]
 
     # Act
-    view.show_ignored_groups.setChecked(True)
+    view.set_show_ignored_groups(True)
     qtbot.waitUntil(lambda: not view.jobs and view.people.count() == 2)
-    view.people.itemDoubleClicked.emit(view.people.item(0))
-    qtbot.waitUntil(lambda: not view.jobs and view.person_visibility.text() == "Restore person")
+    menu = open_group_menu(view, 0)
+    photos_action = next(action for action in menu.actions() if action.text() == "View photos")
 
     # Assert
     assert view.people.currentItem().text() == "Hidden identity (3) · Hidden"
-    assert view.faces.count() == 3
-    assert not view.browse_button.isEnabled()
+    assert not photos_action.isEnabled()
+    assert any(action.text() == "Restore person" for action in menu.actions())
 
     # Act
-    view.person_visibility.click()
-    qtbot.waitUntil(lambda: not view.jobs and view.person_visibility.text() == "Hide person")
-    view.show_ignored_groups.setChecked(False)
+    trigger_group_action(menu, "Restore person")
+    qtbot.waitUntil(
+        lambda: not view.jobs and view.selected is not None and not view.selected.hidden
+    )
+    view.set_show_ignored_groups(False)
     qtbot.waitUntil(lambda: not view.jobs and view.people.count() == 2)
     restored_faces = service.faces(person_id=first.id)
     restored_photos = store.page(filters=SearchFilters(person="Hidden identity"))
@@ -514,6 +542,60 @@ def test_hide_person_preserves_corrections_and_can_be_undone(qtbot: QtBot, tmp_p
 
     # Cleanup
     view.close()
+
+
+def test_people_settings_save_hidden_group_review_preference(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Configure group visibility and find face controls in the main Settings dialog."""
+    # Arrange
+    store = Store(tmp_path / "db")
+    window = MainWindow(store, tmp_path / "cache", AppConfig(monitoring=False))
+    qtbot.addWidget(window)
+    window.show()
+    window.show_people()
+    qtbot.waitUntil(lambda: window.people_view.loaded_config and not window.people_view.jobs)
+    control_states: list[tuple[bool, bool, bool, bool]] = []
+
+    def save_people_settings(dialog: SettingsDialog) -> int:
+        """Select the People tab and save its group review preference."""
+        dialog.show()
+        qtbot.waitUntil(lambda: not dialog.jobs)
+        index = next(i for i in range(dialog.tabs.count()) if dialog.tabs.tabText(i) == "People")
+        dialog.tabs.setCurrentIndex(index)
+        control_states.append(
+            (
+                dialog.face_settings.isEnabled(),
+                dialog.find_faces.isEnabled(),
+                dialog.regroup_faces.isEnabled(),
+                dialog.cancel_faces.isEnabled(),
+            )
+        )
+        dialog.show_ignored_groups.setChecked(True)
+        dialog.accept()
+        qtbot.waitUntil(lambda: dialog.result() == QDialog.DialogCode.Accepted)
+        return dialog.result()
+
+    monkeypatch.setattr(SettingsDialog, "exec", save_people_settings)
+
+    # Act
+    window.settings_dialog()
+    saved = load_app_config(store)
+    gallery_buttons = [
+        button.text()
+        for button in window.people_view.findChildren(QPushButton)
+        if button.isVisible()
+    ]
+
+    # Assert
+    assert saved.show_ignored_groups
+    assert window.people_view.show_ignored_groups
+    assert control_states == [(True, False, False, False)]
+    assert gallery_buttons == []
+
+    # Cleanup
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible())
 
 
 @pytest.mark.parametrize("drop_case", ["confirm", "cancel", "same group", "empty", "external"])

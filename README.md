@@ -67,12 +67,12 @@ See [performance measurements](docs/PERFORMANCE.md) for the synthetic 100,000-ro
 ## Face recognition
 
 Optional face-inference dependencies are installed with `.venv/bin/pip install -e '.[faces]'`.
-Open **People → Face settings**, choose **Buffalo L**, **Buffalo SC** or **Antelope v2**,
-acknowledge the weight license, and click **Download & use**, then **Save** and **Find faces**.
+Open **Settings → People → Face settings**, choose **Buffalo L**, **Buffalo SC** or **Antelope v2**,
+acknowledge the weight license, and click **Download & use**, then **Save** to start indexing.
 A custom ONNX-file option remains available. No weights are
 bundled or downloaded automatically. Naming, merge/split, confirm/reject, ignore/restore and person
 photo filtering are available. **Minimum faces per person** defaults to
-three; smaller automatic groups can be reviewed using **Show ignored groups**.
+three; smaller automatic groups can be reviewed using **Settings → People → Show ignored groups**.
 
 Follow the [model setup, licensing and correction guide](docs/FACES.md) before enabling recognition.
 Model licenses differ from the application's MIT license. Face matches can be wrong and require review.

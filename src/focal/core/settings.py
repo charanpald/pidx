@@ -12,7 +12,7 @@ from focal.database.store import Setting, Store
 
 @dataclass(frozen=True)
 class AppConfig:
-    """Describe persisted monitoring, cache, similarity, and worker preferences."""
+    """Describe persisted monitoring, cache, similarity, worker and People preferences."""
 
     monitoring: bool = True
     reconcile_seconds: int = 300
@@ -22,6 +22,7 @@ class AppConfig:
     cache_path: str = ""
     cache_mb: int = 512
     similar_distance: int = 5
+    show_ignored_groups: bool = False
 
     def validate(self) -> None:
         """Reject configuration values outside supported ranges and required local-file constraints."""

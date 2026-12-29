@@ -44,6 +44,9 @@ class SettingsDialog(QDialog):
 
     folderRemoved = Signal(str, bool)
     faceSettingsRequested = Signal()
+    findFacesRequested = Signal()
+    regroupFacesRequested = Signal()
+    cancelFacesRequested = Signal()
     semanticSettingsRequested = Signal()
 
     def __init__(
@@ -111,9 +114,6 @@ class SettingsDialog(QDialog):
         models_layout = QVBoxLayout(models)
         general_layout.addWidget(models)
         row = QHBoxLayout()
-        face = QPushButton("Face settings…")
-        face.clicked.connect(self.faceSettingsRequested.emit)
-        row.addWidget(face)
         semantic = QPushButton("Search && tag settings…")
         semantic.clicked.connect(self.semanticSettingsRequested.emit)
         row.addWidget(semantic)
@@ -127,6 +127,41 @@ class SettingsDialog(QDialog):
         models_layout.addWidget(note)
         general_layout.addStretch()
         self.tabs.addTab(general, "Background")
+        people = QWidget()
+        people_layout = QVBoxLayout(people)
+        face_recognition = QGroupBox("Face recognition")
+        recognition_layout = QVBoxLayout(face_recognition)
+        self.face_settings = QPushButton("Face settings…")
+        self.face_settings.clicked.connect(self.faceSettingsRequested.emit)
+        recognition_layout.addWidget(self.face_settings, alignment=Qt.AlignmentFlag.AlignLeft)
+        row = QHBoxLayout()
+        self.find_faces = QPushButton("Find faces")
+        self.find_faces.clicked.connect(self.findFacesRequested.emit)
+        row.addWidget(self.find_faces)
+        self.regroup_faces = QPushButton("Regroup suggestions")
+        self.regroup_faces.clicked.connect(self.regroupFacesRequested.emit)
+        row.addWidget(self.regroup_faces)
+        self.cancel_faces = QPushButton("Cancel face indexing")
+        self.cancel_faces.clicked.connect(self.cancelFacesRequested.emit)
+        row.addWidget(self.cancel_faces)
+        row.addStretch()
+        recognition_layout.addLayout(row)
+        self.face_status = QLabel()
+        self.face_status.setWordWrap(True)
+        self.face_status.setProperty("settingsHint", True)
+        recognition_layout.addWidget(self.face_status)
+        people_layout.addWidget(face_recognition)
+        gallery = QGroupBox("People gallery")
+        gallery_layout = QVBoxLayout(gallery)
+        self.show_ignored_groups = QCheckBox("Show ignored groups")
+        self.show_ignored_groups.setToolTip(
+            "Include manually hidden people and groups below the minimum face count"
+        )
+        gallery_layout.addWidget(self.show_ignored_groups)
+        people_layout.addWidget(gallery)
+        people_layout.addStretch()
+        self.tabs.addTab(people, "People")
+        self.update_face_job_controls(False, False, False, False)
         libraries = QWidget()
         library_layout = QVBoxLayout(libraries)
         self.folders = QListWidget()
@@ -276,6 +311,15 @@ class SettingsDialog(QDialog):
         label_controls(self)
         self.reload()
 
+    def update_face_job_controls(
+        self, configure: bool, find: bool, regroup: bool, cancel: bool
+    ) -> None:
+        """Update face setup and indexing controls from the current worker state."""
+        self.face_settings.setEnabled(configure)
+        self.find_faces.setEnabled(find)
+        self.regroup_faces.setEnabled(regroup)
+        self.cancel_faces.setEnabled(cancel)
+
     def track(self, job: Job, *, cancellable: bool = True) -> None:
         """Retain worker references and connect completion, failure, and UI-state handlers."""
         self.jobs.add(job)
@@ -338,6 +382,7 @@ class SettingsDialog(QDialog):
             self.workers.setValue(cfg.workers)
             self.scan_workers.setValue(cfg.scan_workers)
             self.distance.setValue(cfg.similar_distance)
+            self.show_ignored_groups.setChecked(cfg.show_ignored_groups)
             self.cache_path.setText(cfg.cache_path or str(self.cache))
             self.cache_mb.setValue(cfg.cache_mb)
             self.folders.clear()
@@ -530,6 +575,7 @@ class SettingsDialog(QDialog):
             cache_path=cache_path,
             cache_mb=self.cache_mb.value(),
             similar_distance=self.distance.value(),
+            show_ignored_groups=self.show_ignored_groups.isChecked(),
         )
         job = Job(lambda cancel, progress: save_app_config(self.store, config))
 

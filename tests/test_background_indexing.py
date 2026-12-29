@@ -137,7 +137,7 @@ def test_indexing_starts_automatically_and_resumes_after_restart(
     assert window.face_progress.isHidden()
     assert window.object_progress.isHidden()
     assert window.pause_ai.text() == "Resume AI indexing"
-    assert not window.people_view.index_button.isEnabled()
+    assert not window.people_view.job_controls()[1]
     assert not window.search_view.index_button.isEnabled()
     assert window.search_view.search_button.isEnabled()
 

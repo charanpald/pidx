@@ -13,6 +13,7 @@ from PySide6.QtCore import (
     QMimeData,
     QModelIndex,
     QPersistentModelIndex,
+    QPoint,
     QSignalBlocker,
     QSize,
     Qt,
@@ -21,6 +22,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QContextMenuEvent,
     QDrag,
     QDragEnterEvent,
     QDragMoveEvent,
@@ -40,6 +42,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
@@ -98,6 +101,17 @@ class PeopleGallery(QListWidget):
     """Treat drops between group cards as merge requests without moving any list items."""
 
     mergeRequested = Signal(int, int)
+    groupMenuRequested = Signal(QPoint)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        """Target the clicked card or the current card for keyboard menu requests."""
+        point = event.pos()
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            item = self.currentItem()
+            if item is None:
+                return
+            point = self.visualItemRect(item).center()
+        self.groupMenuRequested.emit(point)
 
     def startDrag(self, supported_actions: Qt.DropAction) -> None:
         """Drag the selected group by its stable catalog ID and show its crop."""
@@ -164,6 +178,8 @@ class PeopleView(QWidget):
     openFacePhoto = Signal(int)
     changed = Signal()
     indexingStarted = Signal(object)
+    jobControlsChanged = Signal(bool, bool, bool, bool)
+    statusChanged = Signal(str)
 
     def __init__(
         self,
@@ -191,39 +207,16 @@ class PeopleView(QWidget):
         self.provider_config: FaceConfig | None = None
         self.config = FaceConfig()
         self.selected: PersonCard | None = None
+        self.show_ignored_groups = False
         self.offset = self.face_offset = 0
         self.generation = self.face_generation = 0
         self.loaded_config = False
         self.dependencies_missing: list[str] = []
         self.people_records: list[PersonCard] = []
         layout = QVBoxLayout(self)
-        title = QLabel("People · Local face recognition")
+        title = QLabel("People")
         title.setProperty("role", "pageHeading")
         layout.addWidget(title)
-        controls = QHBoxLayout()
-        self.configure = QPushButton("Face settings…")
-        self.configure.clicked.connect(self.settings)
-        controls.addWidget(self.configure)
-        self.index_button = QPushButton("Find faces")
-        self.index_button.clicked.connect(self.start_index)
-        self.index_button.setEnabled(False)
-        controls.addWidget(self.index_button)
-        self.regroup_button = QPushButton("Regroup suggestions")
-        self.regroup_button.clicked.connect(lambda: self.start_index(regroup=True))
-        self.regroup_button.setEnabled(False)
-        controls.addWidget(self.regroup_button)
-        self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.clicked.connect(self.cancel)
-        self.cancel_button.setEnabled(False)
-        controls.addWidget(self.cancel_button)
-        self.show_ignored_groups = QCheckBox("Show ignored groups")
-        self.show_ignored_groups.setToolTip(
-            "Review manually hidden people and groups below the minimum face count"
-        )
-        self.show_ignored_groups.toggled.connect(self.ignored_groups_changed)
-        controls.addWidget(self.show_ignored_groups)
-        controls.addStretch()
-        layout.addLayout(controls)
         self.status = QLabel("Loading face settings…")
         self.status.setWordWrap(True)
         self.status.setProperty("role", "mutedText")
@@ -253,6 +246,7 @@ class PeopleView(QWidget):
         delegate.renamed.connect(self.save_name)
         self.people.setItemDelegate(delegate)
         self.people.itemDoubleClicked.connect(self.open_person)
+        self.people.groupMenuRequested.connect(self.person_menu)
         open_shortcut = QShortcut(self.people)
         open_shortcut.setKeys([QKeySequence(Qt.Key.Key_Return), QKeySequence(Qt.Key.Key_Enter)])
         open_shortcut.activated.connect(self.open_person)
@@ -261,8 +255,7 @@ class PeopleView(QWidget):
         rename_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         self.people.currentRowChanged.connect(self.select_person)
         self.empty_groups = QLabel(
-            "No visible groups. Choose Find faces or enable Show ignored groups "
-            "to review hidden people and small groups."
+            "No visible groups. Open Settings → People to find faces or show ignored groups."
         )
         self.empty_groups.setWordWrap(True)
         self.empty_groups.hide()
@@ -273,6 +266,8 @@ class PeopleView(QWidget):
         self.prev.clicked.connect(lambda: self.page_people(-1))
         self.next = QPushButton("Next people")
         self.next.clicked.connect(lambda: self.page_people(1))
+        self.prev.hide()
+        self.next.hide()
         paging.addWidget(self.prev)
         paging.addWidget(self.next)
         gallery_layout.addLayout(paging)
@@ -312,23 +307,7 @@ class PeopleView(QWidget):
         review_layout.addLayout(face_paging)
         self.pages.addWidget(self.review)
         layout.addWidget(self.pages, 1)
-        actions = QHBoxLayout()
-        self.person_actions: list[QPushButton] = []
         self.face_actions: list[QPushButton] = []
-        self.rename_button = QPushButton("Rename…")
-        self.rename_button.clicked.connect(self.rename)
-        actions.addWidget(self.rename_button)
-        self.person_visibility = QPushButton("Hide person")
-        self.person_visibility.clicked.connect(self.toggle_person_visibility)
-        self.person_actions.append(self.person_visibility)
-        actions.addWidget(self.person_visibility)
-        self.browse_button = QPushButton("Photos")
-        self.browse_button.clicked.connect(self.browse)
-        actions.addWidget(self.browse_button)
-        merge_button = QPushButton("Merge into…")
-        merge_button.clicked.connect(self.merge)
-        self.person_actions.append(merge_button)
-        actions.addWidget(merge_button)
         face_actions = QHBoxLayout()
         for text, callback in [
             ("Confirm", self.confirm),
@@ -342,7 +321,6 @@ class PeopleView(QWidget):
             self.face_actions.append(button)
             face_actions.addWidget(button)
         review_layout.addLayout(face_actions)
-        layout.addLayout(actions)
         self.update_actions()
         job = Job(
             lambda cancel, progress: (
@@ -376,16 +354,22 @@ class PeopleView(QWidget):
         (self.pool if mutation else self.read_pool).start(job)
         self.update_actions()
 
+    def set_status(self, message: str) -> None:
+        """Show face work feedback in People and any open Settings dialog."""
+        self.status.setText(message)
+        self.status.setVisible(bool(message))
+        self.statusChanged.emit(message)
+
     def error(self, message: str) -> None:
         """Report an operation failure without modifying original photos."""
-        self.status.setText(
+        self.set_status(
             "Operation failed. Your original photos and saved corrections are retained."
         )
         QMessageBox.warning(self, "Face recognition", message)
 
     def index_error(self, message: str) -> None:
         """Keep background face failures visible in People without interrupting browsing."""
-        self.status.setText("Face indexing failed. " + message.strip().splitlines()[-1])
+        self.set_status("Face indexing failed. " + message.strip().splitlines()[-1])
 
     def set_index_paused(self, paused: bool) -> None:
         """Stop in-progress inference at its next checkpoint and gate new face work."""
@@ -398,13 +382,13 @@ class PeopleView(QWidget):
         """Apply face preferences and label unavailable optional inference dependencies."""
         self.config = config
         self.loaded_config = True
-        self.status.setText(
-            "Ready. Automatic groups are suggestions; review them before naming."
+        self.set_status(
+            ""
             if config.enabled
-            else "Face recognition is disabled. Open Face settings to configure local models."
+            else "Face recognition is disabled. Configure local models in Settings → People."
         )
         if config.enabled and self.dependencies_missing:
-            self.status.setText(
+            self.set_status(
                 "Face detection unavailable: "
                 + (
                     "use a Python installation with .[faces] or an AI-enabled standalone build"
@@ -418,10 +402,10 @@ class PeopleView(QWidget):
         self.update_actions()
         self.reload()
 
-    def settings(self) -> None:
+    def settings(self, parent: QWidget | None = None) -> None:
         """Open provider setup and serialize any accepted configuration changes."""
         dialog = FaceSettings(
-            self.config, self, manager=ModelManager(self.service.assets.parent / "models")
+            self.config, parent or self, manager=ModelManager(self.service.assets.parent / "models")
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
@@ -507,10 +491,10 @@ class PeopleView(QWidget):
         report_photos = job.signals.indexing.emit
         self.running = job
         self.live_refresh.start()
-        self.status.setText("Loading local models / processing faces…")
-        job.signals.progress.connect(self.status.setText)
+        self.set_status("Loading local models / processing faces…")
+        job.signals.progress.connect(self.set_status)
         job.signals.result.connect(
-            lambda result: self.status.setText(
+            lambda result: self.set_status(
                 "Face indexing paused; completed work is saved."
                 if job.cancel.is_set() and job.cancel.resume_on_restart
                 else "Cancelled before face processing started."
@@ -542,33 +526,28 @@ class PeopleView(QWidget):
             if not self.running.cancel.is_set():
                 self.running.cancel.resume_on_restart = resume
             self.running.cancel.set()
-            self.status.setText("Cancelling after the current inference; completed work is saved…")
+            self.set_status("Cancelling after the current inference; completed work is saved…")
+
+    def job_controls(self) -> tuple[bool, bool, bool, bool]:
+        """Return availability for model setup, detection, regrouping, and cancellation."""
+        idle = not self.mutations and self.running is None
+        configure = self.loaded_config and idle
+        can_run = configure and self.config.enabled and not self.index_paused
+        return (
+            configure,
+            can_run and not self.dependencies_missing,
+            can_run,
+            self.running is not None,
+        )
 
     def update_actions(self) -> None:
-        """Enable face review actions only when their selections and workers permit them."""
-        busy = bool(self.mutations) or self.running is not None
-        self.configure.setEnabled(self.loaded_config and not busy)
-        self.index_button.setEnabled(
-            self.loaded_config
-            and self.config.enabled
-            and not busy
-            and not self.index_paused
-            and not self.dependencies_missing
-        )
-        self.regroup_button.setEnabled(
-            self.loaded_config and self.config.enabled and not busy and not self.index_paused
-        )
-        self.cancel_button.setEnabled(self.running is not None)
-        self.people.setDragEnabled(not busy)
-        self.rename_button.setVisible(self.pages.currentWidget() is self.gallery)
-        self.rename_button.setEnabled(self.selected is not None and not busy)
-        hidden = self.selected is not None and self.selected.hidden
-        self.person_visibility.setText("Restore person" if hidden else "Hide person")
-        for button in self.person_actions:
-            button.setEnabled(self.selected is not None and not busy)
-        self.browse_button.setEnabled(self.selected is not None and not hidden and not busy)
+        """Refresh Settings job controls and enable editing only when the worker is idle."""
+        self.jobControlsChanged.emit(*self.job_controls())
+        idle = not self.mutations and self.running is None
+        self.people.setDragEnabled(idle)
+        can_edit_faces = bool(self.faces.selectedItems()) and idle
         for button in self.face_actions:
-            button.setEnabled(bool(self.faces.selectedItems()) and not busy)
+            button.setEnabled(can_edit_faces)
 
     def refresh_indexed_people(self) -> None:
         """Read committed groups while indexing continues on the serialized writer."""
@@ -579,7 +558,7 @@ class PeopleView(QWidget):
         """Load current records asynchronously and ignore obsolete view results."""
         self.generation += 1
         generation, offset = self.generation, self.offset
-        include_ignored = self.show_ignored_groups.isChecked()
+        include_ignored = self.show_ignored_groups
 
         def read(
             cancel: threading.Event, progress: Callable[[str], None]
@@ -599,7 +578,11 @@ class PeopleView(QWidget):
             if generation != self.generation:
                 return
             cards, images = result
-            self.next.setEnabled(len(cards) > LIMIT)
+            has_more = len(cards) > LIMIT
+            show_paging = offset > 0 or has_more
+            self.next.setVisible(show_paging)
+            self.prev.setVisible(show_paging)
+            self.next.setEnabled(has_more)
             self.prev.setEnabled(offset > 0)
             if live and self.people_records == cards[:LIMIT]:
                 return
@@ -613,7 +596,8 @@ class PeopleView(QWidget):
                     icon = fallback if image.isNull() else QIcon(QPixmap.fromImage(image))
                     item = QListWidgetItem(icon, f"{card.name} ({card.count:,}){suffix}")
                     item.setToolTip(
-                        f"Person ID {card.id} · Double-click to open · Drag onto a group to merge"
+                        f"Person ID {card.id} · Double-click to open · Right-click for actions"
+                        " · Drag onto a group to merge"
                     )
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
                     item.setData(Qt.ItemDataRole.UserRole, card.id)
@@ -636,9 +620,13 @@ class PeopleView(QWidget):
         job.signals.result.connect(ready)
         self.submit(job)
 
-    def ignored_groups_changed(self, checked: bool) -> None:
-        """Reload identities with the explicit hidden-group review override."""
-        self.ignored.setChecked(checked)
+    def set_show_ignored_groups(self, checked: bool) -> None:
+        """Apply the saved review preference and reload group visibility."""
+        if checked == self.show_ignored_groups:
+            return
+        self.show_ignored_groups = checked
+        with QSignalBlocker(self.ignored):
+            self.ignored.setChecked(checked)
         self.offset = 0
         self.reload()
 
@@ -651,6 +639,41 @@ class PeopleView(QWidget):
         """Select an identity for gallery actions without opening its faces."""
         self.selected = self.people_records[row] if 0 <= row < len(self.people_records) else None
         self.update_actions()
+
+    def person_menu(self, point: QPoint) -> None:
+        """Open actions for the targeted group and discard actions if it goes away."""
+        item = self.people.itemAt(point)
+        if item is None:
+            return
+        self.people.setCurrentItem(item)
+        person = self.selected
+        if person is None:
+            return
+        menu = QMenu(self.people)
+
+        def invoke(action: Callable[[], None], *, editing: bool = False) -> None:
+            """Run only while the group under the menu remains the selected group."""
+            if (
+                self.selected is None
+                or self.selected.id != person.id
+                or self.pages.currentWidget() is not self.gallery
+                or (editing and (self.mutations or self.running is not None))
+            ):
+                return
+            action()
+
+        menu.addAction("Open faces", lambda: invoke(self.open_person))
+        menu.addAction("View photos", lambda: invoke(self.browse)).setEnabled(not person.hidden)
+        menu.addSeparator()
+        idle = not self.mutations and self.running is None
+        menu.addAction("Rename…", lambda: invoke(self.rename, editing=True)).setEnabled(idle)
+        menu.addAction("Merge into…", lambda: invoke(self.merge, editing=True)).setEnabled(idle)
+        visibility_label = "Restore person" if person.hidden else "Hide person"
+        menu.addAction(
+            visibility_label, lambda: invoke(self.toggle_person_visibility, editing=True)
+        ).setEnabled(idle)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.people.viewport().mapToGlobal(point))
 
     def open_person(self, item: QListWidgetItem | None = None) -> None:
         """Open the activated group's face gallery on its first page."""
@@ -757,7 +780,7 @@ class PeopleView(QWidget):
 
     def browse(self) -> None:
         """Capture the current immutable filter and ordering state for navigation."""
-        if self.selected:
+        if self.selected and not self.selected.hidden:
             self.browsePerson.emit(self.selected.id, self.selected.name)
 
     def toggle_person_visibility(self) -> None:
