@@ -250,6 +250,14 @@ class MainWindow(QMainWindow):
             self,
             live_worker=lambda: self.search_view.live_pool if self.search_view.index_job else None,
         )
+        self.explore_view.settings_button.clicked.connect(self.search_view.settings)
+        self.explore_view.index_button.clicked.connect(self.search_view.request_index)
+        self.search_view.indexControlsChanged.connect(self.explore_view.update_index_controls)
+        self.search_view.update_controls()
+        self.explore_index_refresh = QTimer(self)
+        self.explore_index_refresh.setSingleShot(True)
+        self.explore_index_refresh.setInterval(3000)
+        self.explore_index_refresh.timeout.connect(self.refresh_explore)
         self.search_view.indexingStarted.connect(self.autotags_view.track_indexing)
         self.search_view.indexingStarted.connect(self.track_explore_indexing)
         self.search_view.tagsChanged.connect(self.refresh_autotags)
@@ -673,16 +681,21 @@ class MainWindow(QMainWindow):
         self.search_view.model.refresh()
 
     def track_explore_indexing(self, job: Job) -> None:
-        """Let an open Explore gallery try ranking again as the first embeddings arrive."""
-        job.signals.indexing.connect(self.refresh_unranked_explore)
+        """Connect shared semantic progress to scheduled Explore ranking refreshes."""
+        job.signals.indexing.connect(self.queue_explore_refresh)
 
-    def refresh_unranked_explore(self, phase: str, checked: int, total: int) -> None:
-        """Try ranking at indexing checkpoints until Explore has its first ranked results."""
-        if checked and self.explore_view.model.ranked_ids is None and not self.explore_view.jobs:
-            self.refresh_explore()
+    def queue_explore_refresh(self, phase: str, checked: int, total: int) -> None:
+        """Coalesce progress into periodic Explore refreshes throughout the index pass."""
+        if (
+            checked
+            and self.extra_section == "Explore"
+            and not self.explore_index_refresh.isActive()
+        ):
+            self.explore_index_refresh.start()
 
     def refresh_explore(self) -> None:
         """Refresh an open Explore gallery when semantic settings or indexing change."""
+        self.explore_index_refresh.stop()
         if self.extra_section == "Explore" and not self.closing and not self.maintenance_mode:
             self.explore_view.reload()
 

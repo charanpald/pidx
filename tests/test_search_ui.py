@@ -411,7 +411,7 @@ def test_search_and_explore_while_embeddings_are_committed(
         # Assert
         assert explore.model.total == 4
         assert explore.model.ranked_ids is None
-        assert "Index photos in Search to rank them" in explore.status.text()
+        assert "Use Index library" in explore.status.text()
 
         # Act
         view.request_index()

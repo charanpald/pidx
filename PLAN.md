@@ -369,8 +369,8 @@ saving model settings. The toolbar's Pause AI indexing control stops both pipeli
 cancellation checkpoint and retains completed work. The pause persists across restarts. Resume AI
 indexing recovers queued local jobs and runs incremental indexing for enabled models.
 Both passes process photos in descending capture order using bounded catalog pages. Face and
-semantic inference run on independent workers. An open Explore gallery can rank committed semantic
-embeddings during indexing using the shared OpenCLIP model and refreshes when indexing completes.
+semantic inference run on independent workers. Explore can start the shared semantic indexer and
+periodically reranks committed embeddings during indexing using the shared OpenCLIP model.
 
 The main window shows separate AI progress bars for face and object indexing, including cached
 photo checks. Model preparation, face grouping and vector-index builds show activity indicators.

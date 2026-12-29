@@ -47,6 +47,7 @@ def test_all_phase_four_sections_are_enabled_and_browse(
 
     # Act
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr("focal.ui.search_view.missing_semantic_dependencies", lambda: ["torch"])
     window = MainWindow(store, cache, cfg)
     qtbot.addWidget(window)
     window.show()
@@ -61,7 +62,11 @@ def test_all_phase_four_sections_are_enabled_and_browse(
         assert view.isVisible() and not window.grid.isVisible()
         qtbot.waitUntil(partial(not_, view.jobs))
         if name == "Explore":
-            assert "Enable a local semantic model" in window.explore_view.status.text()
+            explore = window.explore_view
+            qtbot.waitUntil(explore.settings_button.isEnabled)
+            assert "Enable a local semantic model" in explore.status.text()
+            assert "Missing: torch" in explore.index_status.text()
+            assert not explore.index_button.isEnabled()
         if name == "Timeline":
             assert window.timeline_view.days
         if name == "Albums":

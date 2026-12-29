@@ -98,13 +98,15 @@ model unless pidx already has them cached.
 
 Open **Explore** in the sidebar to browse recent catalog photos. When a local semantic model has
 indexed photos, Explore ranks up to 200 of them for estimated visual appeal and variety.
-**Refresh** recomputes the ranking. **Cancel** keeps the current gallery.
+Use **Search & tag settings** in Explore to enable a local model and **Index library** to start
+or retry the shared semantic indexing pass. **Refresh** recomputes the ranking from saved embeddings.
+**Cancel ranking** keeps the current gallery.
 
 Explore scores saved image embeddings against paired OpenCLIP prompts about composition, lighting,
 and visual appeal. It takes the top 600 candidates at most and prioritizes distinct photos within
 that set before highly similar shots. It uses the selected model and its existing local index.
-During semantic indexing, Explore can rank photos whose embeddings are already saved and refreshes
-when the pass finishes. It requires no extra checkpoint or image inference. If PyTorch cannot access CUDA, Explore temporarily
+During semantic indexing, Explore periodically reranks photos whose embeddings are already saved
+and refreshes again when the pass finishes. It requires no extra checkpoint or image inference. If PyTorch cannot access CUDA, Explore temporarily
 uses CPU and keeps the saved device setting. A CUDA-capable system also needs a CUDA-enabled PyTorch
 build in the Python environment that launches pidx. The ranking is a discovery aid based on the
 model's estimates and does not change catalog favorites or tags.

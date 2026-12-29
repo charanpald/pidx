@@ -50,6 +50,7 @@ class SearchView(QWidget):
     tagsChanged = Signal()
     configurationChanged = Signal()
     indexingStarted = Signal(object)
+    indexControlsChanged = Signal(bool, bool, str)
 
     def __init__(
         self,
@@ -76,6 +77,7 @@ class SearchView(QWidget):
         self.running: Job | None = None
         self.index_job: Job | None = None
         self.index_paused = False
+        self.index_failure = ""
         self.provider: EmbeddingProvider | None = None
         self.provider_key: tuple = ()
         self.config = SemanticConfig()
@@ -241,9 +243,11 @@ class SearchView(QWidget):
         """Enable controls only when their required configuration and workers are ready."""
         busy = bool(self.jobs)
         ready = self.loaded_config and self.config.enabled and not self.missing and not self.closing
-        self.settings_button.setEnabled(self.loaded_config and not busy and not self.closing)
-        self.index_button.setEnabled(ready and not busy and not self.index_paused)
-        self.rebuild_button.setEnabled(ready and not busy and not self.index_paused)
+        configure = self.loaded_config and not busy and not self.closing
+        index = ready and not busy and not self.index_paused
+        self.settings_button.setEnabled(configure)
+        self.index_button.setEnabled(index)
+        self.rebuild_button.setEnabled(index)
         self.search_button.setEnabled(
             self.loaded_config
             and not self.closing
@@ -251,6 +255,17 @@ class SearchView(QWidget):
             and (not busy or self.index_job is not None)
         )
         self.cancel_button.setEnabled(self.running is not None or self.search_job is not None)
+        index_status = self.index_failure
+        if self.missing:
+            index_status = (
+                "Install the local semantic runtime to index photos. Missing: "
+                + ", ".join(self.missing)
+            )
+        elif self.index_paused and self.config.enabled:
+            index_status = "AI indexing is paused. Choose Resume AI indexing in the toolbar."
+        elif self.index_job is not None and not index_status:
+            index_status = "Indexing photos with the local semantic model…"
+        self.indexControlsChanged.emit(configure, index, index_status)
 
     def error(self, message: str) -> None:
         """Report an operation failure without modifying original photos."""
@@ -263,7 +278,9 @@ class SearchView(QWidget):
     def index_error(self, message: str) -> None:
         """Report background object indexing failures in Search without opening a dialog."""
         if not self.closing:
-            self.status.setText("Object indexing failed. " + message.strip().splitlines()[-1])
+            self.index_failure = "Object indexing failed. " + message.strip().splitlines()[-1]
+            self.status.setText(self.index_failure)
+            self.update_controls()
 
     def set_index_paused(self, paused: bool) -> None:
         """Pause index work without interrupting searches against completed results."""
@@ -287,6 +304,7 @@ class SearchView(QWidget):
         def ready(_: object) -> None:
             """Apply a completed worker result only to the current view generation."""
             self.config = config
+            self.index_failure = ""
             self.provider = None
             self.provider_key = ()
             self.status.setText("Search and tag settings saved.")
@@ -347,6 +365,7 @@ class SearchView(QWidget):
             self.pending_index = True
             return
         config = self.config
+        self.index_failure = ""
 
         def execute(
             cancel: threading.Event, progress: Callable[[str], None]
@@ -393,6 +412,7 @@ class SearchView(QWidget):
         if self.index_paused or self.running or not self.config.enabled or self.missing:
             return
         config = self.config
+        self.index_failure = ""
 
         def execute(cancel: threading.Event, progress: Callable[[str], None]) -> bool:
             """Perform the requested cancellable operation in a background worker."""

@@ -41,10 +41,16 @@ class ExploreView(QWidget):
         heading = QLabel("Explore")
         heading.setProperty("role", "pageHeading")
         header.addWidget(heading, 1)
+        self.settings_button = QPushButton("Search && tag settings…")
+        self.settings_button.setEnabled(False)
+        header.addWidget(self.settings_button)
+        self.index_button = QPushButton("Index library")
+        self.index_button.setEnabled(False)
+        header.addWidget(self.index_button)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.reload)
         header.addWidget(self.refresh_button)
-        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button = QPushButton("Cancel ranking")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel)
         header.addWidget(self.cancel_button)
@@ -54,11 +60,23 @@ class ExploreView(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.status.setProperty("role", "mutedText")
+        self.index_status = QLabel()
+        self.index_status.setWordWrap(True)
+        self.index_status.setProperty("role", "mutedText")
+        self.index_status.hide()
+        layout.addWidget(self.index_status)
         self.model = PhotoModel(store, pool)
         self.model.failure.connect(self.error)
         self.grid = PhotoGrid(self.model)
         self.grid.setAccessibleName("Explore photo results")
         layout.addWidget(self.grid, 1)
+
+    def update_index_controls(self, configure: bool, index: bool, status: str) -> None:
+        """Show the shared indexer's available actions and any blockers in Explore."""
+        self.settings_button.setEnabled(configure)
+        self.index_button.setEnabled(index)
+        self.index_status.setText(status)
+        self.index_status.setVisible(bool(status))
 
     def reload(self) -> None:
         """Load recent photos or keep the previous ranking while a new one runs."""
@@ -101,7 +119,7 @@ class ExploreView(QWidget):
                 message = (
                     "Recent photos. Waiting for the first semantic embeddings…"
                     if live
-                    else "Recent photos. Index photos in Search to rank them."
+                    else "Recent photos. Use Index library to build the embeddings for ranking."
                 )
             else:
                 message = f"{len(hits):,} photos ranked by estimated visual appeal and variety."
