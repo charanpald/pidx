@@ -270,6 +270,7 @@ def test_people_sort_by_face_count_and_thumbnails_by_capture_date(
     # Assert
     assert large.count > small.count
     assert [(card.id, card.count) for card in view.people_records] == [(small.id, 4), (large.id, 3)]
+    assert view.people.iconSize().height() > view.people.iconSize().width()
     assert face_ids[:2] == [newer.id, older.id]
 
     # Cleanup

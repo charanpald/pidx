@@ -6,23 +6,64 @@ import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import math
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from enum import IntEnum
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from PIL import Image
 
 from focal.database.store import Setting, Store
 
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+type FaceBox = tuple[float, float, float, float]
+
+
+class CoverPose(IntEnum):
+    """Rank cover pose estimates from turned or tilted through upright and frontal."""
+
+    NOT_FRONTAL = 0
+    UNKNOWN = 1
+    FRONTAL = 2
+
+
+def estimate_cover_pose(landmarks: Sequence[tuple[float, float]]) -> CoverPose:
+    """Estimate upright frontal pose from five detector landmarks in oriented image pixels."""
+    if len(landmarks) != 5 or not all(math.isfinite(v) for point in landmarks for v in point):
+        return CoverPose.UNKNOWN
+    left_eye, right_eye, nose, left_mouth, right_mouth = landmarks
+    eye_dx, eye_dy = right_eye[0] - left_eye[0], right_eye[1] - left_eye[1]
+    eye_distance = math.hypot(eye_dx, eye_dy)
+    if eye_distance <= 1:
+        return CoverPose.UNKNOWN
+    if eye_dx <= 0 or abs(eye_dy) > eye_dx * 0.36:
+        return CoverPose.NOT_FRONTAL
+    eye_x, eye_y = (left_eye[0] + right_eye[0]) / 2, (left_eye[1] + right_eye[1]) / 2
+    mouth_x = (left_mouth[0] + right_mouth[0]) / 2 - eye_x
+    mouth_y = (left_mouth[1] + right_mouth[1]) / 2 - eye_y
+    nose_x, nose_y = nose[0] - eye_x, nose[1] - eye_y
+    # Project onto the eye line and its perpendicular to account for mild head tilt.
+    mouth_depth = (mouth_y * eye_dx - mouth_x * eye_dy) / eye_distance
+    nose_depth = (nose_y * eye_dx - nose_x * eye_dy) / eye_distance
+    nose_offset = abs(nose_x * eye_dx + nose_y * eye_dy) / eye_distance
+    if mouth_depth <= 0 or not 0.2 * mouth_depth <= nose_depth <= 0.8 * mouth_depth:
+        return CoverPose.NOT_FRONTAL
+    return CoverPose.FRONTAL if nose_offset <= 0.2 * eye_distance else CoverPose.NOT_FRONTAL
+
 
 @dataclass(frozen=True)
 class Detection:
-    # Coordinates are fractions of the EXIF-oriented image, not raw sensor pixels.
-    """Return a normalized face box, embedding, and provider detection score."""
+    """Carry an EXIF-oriented normalized face box, embedding, score and optional pose estimate."""
 
-    box: tuple[float, float, float, float]
+    box: FaceBox
     embedding: tuple[float, ...]
     score: float
+    cover_pose: CoverPose = CoverPose.UNKNOWN
 
 
 class FaceProvider(Protocol):
@@ -32,6 +73,15 @@ class FaceProvider(Protocol):
 
     def detect(self, image: Image.Image) -> list[Detection]:
         """Return deterministic face boxes and embeddings for the synthetic image."""
+        ...
+
+
+@runtime_checkable
+class CoverPoseProvider(FaceProvider, Protocol):
+    """Offer detector-only pose estimates for existing, compatible face records."""
+
+    def detect_cover_poses(self, image: Image.Image) -> list[tuple[FaceBox, CoverPose]]:
+        """Return normalized face boxes and pose estimates without producing embeddings."""
         ...
 
 
@@ -172,28 +222,43 @@ class InsightFaceProvider:
         self.recognizer.prepare(context)
 
     def detect(self, image: Image.Image) -> list[Detection]:
-        """Return deterministic face boxes and embeddings for the synthetic image."""
-        import numpy as np
+        """Return face boxes, aligned embeddings and pose estimates from local inference."""
         from insightface.utils.face_align import norm_crop
 
-        pixels = np.asarray(image.convert("RGB"))[:, :, ::-1].copy()
+        pixels, locations = self._locate(image)
+        result = []
+        for box, score, points in locations:
+            crop = norm_crop(pixels, landmark=points, image_size=self.recognizer.input_size[0])
+            vector = self.recognizer.get_feat(crop).reshape(-1)
+            pose = estimate_cover_pose([(float(x), float(y)) for x, y in points])
+            result.append(Detection(box, tuple(float(value) for value in vector), score, pose))
+        return result
+
+    def detect_cover_poses(self, image: Image.Image) -> list[tuple[FaceBox, CoverPose]]:
+        """Estimate cover pose from detector landmarks without recomputing embeddings."""
+        _, locations = self._locate(image)
+        return [
+            (box, estimate_cover_pose([(float(x), float(y)) for x, y in points]))
+            for box, _, points in locations
+        ]
+
+    def _locate(
+        self, image: Image.Image
+    ) -> tuple[NDArray[np.uint8], list[tuple[FaceBox, float, NDArray[np.float32]]]]:
+        """Run the configured detector and retain pixel landmarks for recognition or pose."""
+        import numpy as np
+
+        pixels = np.asarray(image.convert("RGB"), dtype=np.uint8)[:, :, ::-1].copy()
         boxes, landmarks = self.detector.detect(pixels, max_num=0)
         if len(boxes) and landmarks is None:
             raise ValueError("Detector must provide five facial landmarks for alignment")
-        result = []
+        locations: list[tuple[FaceBox, float, NDArray[np.float32]]] = []
         for box, points in zip(boxes, landmarks if landmarks is not None else [], strict=True):
-            crop = norm_crop(pixels, landmark=points, image_size=self.recognizer.input_size[0])
-            vector = self.recognizer.get_feat(crop).reshape(-1)
-            result.append(
-                Detection(
-                    (
-                        float(box[0] / image.width),
-                        float(box[1] / image.height),
-                        float(box[2] / image.width),
-                        float(box[3] / image.height),
-                    ),
-                    tuple(float(value) for value in vector),
-                    float(box[4]),
-                )
+            normalized_box = (
+                float(box[0] / image.width),
+                float(box[1] / image.height),
+                float(box[2] / image.width),
+                float(box[3] / image.height),
             )
-        return result
+            locations.append((normalized_box, float(box[4]), points))
+        return pixels, locations

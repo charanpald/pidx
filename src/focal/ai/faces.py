@@ -7,7 +7,8 @@ import logging
 import math
 import threading
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -24,7 +25,7 @@ from focal.ai.clustering import (
     normalize,
     read_embedding,
 )
-from focal.ai.models import FaceProvider
+from focal.ai.models import CoverPose, CoverPoseProvider, FaceProvider
 from focal.database.store import (
     Face,
     FaceRejection,
@@ -47,6 +48,23 @@ def visible_faces() -> tuple[ColumnElement[bool], ...]:
         Photo.missing.is_(False),
         Photo.trashed.is_(False),
     )
+
+
+@contextmanager
+def face_image(photo: Photo) -> Iterator[Image.Image]:
+    """Decode an unchanged original in EXIF orientation at the detector's working size."""
+    path = Path(photo.path)
+    before = path.stat()
+    if before.st_size != photo.size or before.st_mtime_ns != photo.mtime_ns:
+        raise OSError("Photo changed; rescan folders before face indexing")
+    with Image.open(path) as source:
+        source.draft("RGB", (2400, 2400))  # JPEG can avoid a full-size intermediate.
+        image = ImageOps.exif_transpose(source).convert("RGB")
+        image.thumbnail((2400, 2400))
+        yield image
+    after = path.stat()
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise OSError("Photo changed during face inference")
 
 
 @dataclass(frozen=True)
@@ -103,7 +121,7 @@ class FaceService:
         """Page identities by non-ignored faces or distinct photos, with one example per group.
 
         Prefer current, non-ignored crops within 90 days of the group's latest eligible crop.
-        Rank that window by detection confidence, original face size, and recency.
+        Rank that window by upright frontal pose, portrait crop, confidence, size, and recency.
         """
         counted = Face.id if by_face_count else Face.photo_id.distinct()
         match_count = func.count(counted).filter(Face.ignored.is_(False), *visible_faces())
@@ -141,6 +159,10 @@ class FaceService:
                     Face.id,
                     Face.ignored,
                     Face.score,
+                    func.coalesce(Face.cover_pose, int(CoverPose.UNKNOWN)).label("cover_pose"),
+                    ((Face.y2 - Face.y1) * Photo.height > (Face.x2 - Face.x1) * Photo.width).label(
+                        "portrait_crop"
+                    ),
                     ((Face.x2 - Face.x1) * (Face.y2 - Face.y1) * Photo.width * Photo.height).label(
                         "face_area_pixels"
                     ),
@@ -169,6 +191,8 @@ class FaceService:
                     order_by=(
                         covers.ignored,
                         recent.desc(),
+                        covers.cover_pose.desc(),
+                        covers.portrait_crop.desc(),
                         covers.score.desc(),
                         covers.face_area_pixels.desc(),
                         covers.capture_day.desc(),
@@ -355,6 +379,7 @@ class FaceService:
         self.assets.chmod(0o700)
         done = errors = 0
         total, photos = self.store.photos_for_ai()
+        pose_provider = provider if isinstance(provider, CoverPoseProvider) else None
         checked = 0
         last_report = monotonic()
         if photo_progress is not None:
@@ -406,6 +431,12 @@ class FaceService:
                     except (OSError, ValueError, TypeError):
                         cached = False
                 if cached:
+                    if pose_provider is not None and any(
+                        face.cover_pose is None for face in records
+                    ):
+                        self._refresh_cover_poses(photo, records, pose_provider, cancel)
+                    if cancel.is_set():
+                        return done, errors
                     if needs_activation:
                         self._activate(photo, provider.model_id)
                     continue
@@ -430,6 +461,53 @@ class FaceService:
                         photo_progress("Checking photos", checked, total)
                         last_report = monotonic()
         return done, errors
+
+    def _refresh_cover_poses(
+        self,
+        photo: Photo,
+        records: list[Face],
+        provider: CoverPoseProvider,
+        cancel: threading.Event,
+    ) -> None:
+        """Backfill pose for cached detections while keeping their assets and assignments intact."""
+        with face_image(photo) as image:
+            locations = sorted(provider.detect_cover_poses(image), key=lambda location: location[0])
+        if cancel.is_set():
+            return
+        with self.store.session.begin() as session:
+            current = session.get(Photo, photo.id)
+            if (
+                current is None
+                or current.checksum != photo.checksum
+                or current.missing
+                or current.trashed
+            ):
+                return
+            for face in records:
+                if face.cover_pose is not None:
+                    continue
+                pose = CoverPose.UNKNOWN
+                # Only reuse detector metadata when the ordinal and clamped box still agree.
+                if len(records) == len(locations) and 0 <= face.ordinal < len(locations):
+                    box, estimated_pose = locations[face.ordinal]
+                    existing_box = (face.x1, face.y1, face.x2, face.y2)
+                    if all(
+                        math.isfinite(coordinate)
+                        and math.isclose(max(0.0, min(1.0, coordinate)), stored, abs_tol=0.001)
+                        for coordinate, stored in zip(box, existing_box, strict=True)
+                    ):
+                        pose = estimated_pose
+                session.execute(
+                    update(Face)
+                    .where(
+                        Face.id == face.id,
+                        Face.photo_id == photo.id,
+                        Face.model_id == provider.model_id,
+                        Face.source_checksum == photo.checksum,
+                        Face.cover_pose.is_(None),
+                    )
+                    .values(cover_pose=int(pose))
+                )
 
     def _activate(self, photo: Photo, model_id: str) -> None:
         """Reactivate cached detections only for the unchanged, available source snapshot."""
@@ -481,15 +559,8 @@ class FaceService:
         created: list[Path],
         obsolete: list[Path],
     ) -> bool:
-        # Refuse stale on-disk files; the regular folder scan must index modifications first.
         """Infer one unchanged photo and commit detections while preserving matching corrections."""
-        before = Path(photo.path).stat()
-        if before.st_size != photo.size or before.st_mtime_ns != photo.mtime_ns:
-            raise OSError("Photo changed; rescan folders before face indexing")
-        with Image.open(photo.path) as source:
-            source.draft("RGB", (2400, 2400))  # JPEG decoder can avoid a full-size intermediate.
-            image = ImageOps.exif_transpose(source).convert("RGB")
-            image.thumbnail((2400, 2400))
+        with face_image(photo) as image:
             detections = sorted(provider.detect(image), key=lambda item: item.box)
             prepared = []
             for ordinal, detection in enumerate(detections):
@@ -534,14 +605,12 @@ class FaceService:
                         x2=x2,
                         y2=y2,
                         score=detection.score,
+                        cover_pose=int(detection.cover_pose),
                         embedding_path=str(embedding),
                         dimensions=len(vector),
                         thumbnail=str(crop_path),
                     )
                 )
-        after = Path(photo.path).stat()
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-            raise OSError("Photo changed during face inference")
         if cancel.is_set():
             return False
         with self.store.session.begin() as session:

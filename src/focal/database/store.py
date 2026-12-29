@@ -108,6 +108,7 @@ class Face(Base):
     x2: Mapped[float] = mapped_column(Float)
     y2: Mapped[float] = mapped_column(Float)
     score: Mapped[float] = mapped_column(Float)
+    cover_pose: Mapped[int | None] = mapped_column(Integer, nullable=True)
     embedding_path: Mapped[str] = mapped_column(String)
     dimensions: Mapped[int] = mapped_column(Integer)
     thumbnail: Mapped[str] = mapped_column(String)

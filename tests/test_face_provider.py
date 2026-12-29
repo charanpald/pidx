@@ -10,7 +10,31 @@ from typing import Any, NoReturn
 import pytest
 from PIL import Image
 
-from focal.ai.models import FaceConfig, InsightFaceProvider
+from focal.ai.models import CoverPose, FaceConfig, InsightFaceProvider, estimate_cover_pose
+
+
+@pytest.mark.parametrize(
+    ("landmarks", "expected"),
+    [
+        ([(30, 30), (70, 30), (50, 49), (36, 66), (64, 66)], CoverPose.FRONTAL),
+        ([(30, 30), (70, 30), (65, 49), (36, 66), (64, 66)], CoverPose.NOT_FRONTAL),
+        ([(30, 30), (70, 52), (50, 59), (36, 76), (64, 76)], CoverPose.NOT_FRONTAL),
+        ([(30, 62), (70, 62), (50, 49), (36, 30), (64, 30)], CoverPose.NOT_FRONTAL),
+        ([(30, 30)] * 5, CoverPose.UNKNOWN),
+    ],
+)
+def test_cover_pose_prefers_upright_centered_landmarks(
+    landmarks: list[tuple[float, float]], expected: CoverPose
+) -> None:
+    """Distinguish frontal faces from sideways, tilted and uninformative landmark sets."""
+    # Arrange
+    detector_points = tuple(landmarks)
+
+    # Act
+    pose = estimate_cover_pose(detector_points)
+
+    # Assert
+    assert pose == expected
 
 
 def test_explicit_local_onnx_models_without_network(
@@ -72,12 +96,16 @@ def test_explicit_local_onnx_models_without_network(
         license_note="Generated constant tensors for testing, no model weights",
     )
     provider = InsightFaceProvider(config)
-    faces = provider.detect(Image.new("RGB", (640, 640)))
+    image = Image.new("RGB", (640, 640))
+    faces = provider.detect(image)
+    poses = provider.detect_cover_poses(image)
 
     # Assert
     assert len(faces) == 1
     assert len(faces[0].embedding) == 512
     assert faces[0].score == pytest.approx(0.95)
+    assert poses == [(faces[0].box, CoverPose.FRONTAL)]
+    assert faces[0].cover_pose == CoverPose.FRONTAL
     assert 0 < faces[0].box[0] < faces[0].box[2] < 1
     assert provider.model_id.startswith("insightface:")
     assert (

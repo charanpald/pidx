@@ -17,7 +17,7 @@ from test_core import dataset
 from focal.ai import faces as face_module
 from focal.ai.clustering import normalize
 from focal.ai.faces import FaceService
-from focal.ai.models import Detection, FaceConfig, load_config, save_config
+from focal.ai.models import CoverPose, Detection, FaceBox, FaceConfig, load_config, save_config
 from focal.core.scanner import scan
 from focal.database.store import Face, FaceRejection, Photo, Store
 
@@ -693,3 +693,80 @@ def test_people_cover_prefers_quality_within_the_group_recent_window(
 
     # Assert
     assert next(card for card in shown if card.id == person.id).example == latest.thumbnail
+
+
+def test_people_cover_prefers_upright_frontal_portrait_crop(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """Choose a portrait-shaped frontal crop before stronger detections with weaker pose or shape."""
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    person = service.people()[0]
+    portrait, landscape, profile, unknown = service.faces()
+    service.assign([face.id for face in (portrait, landscape, profile, unknown)], person.id)
+    with store.session.begin() as session:
+        portrait_face = session.get_one(Face, portrait.id)
+        portrait_face.cover_pose = CoverPose.FRONTAL
+        portrait_face.score = 0.8
+        portrait_face.y2 = 0.95
+        session.get_one(Face, landscape.id).cover_pose = CoverPose.FRONTAL
+        profile_face = session.get_one(Face, profile.id)
+        profile_face.cover_pose = CoverPose.NOT_FRONTAL
+        profile_face.y2 = 0.95
+        session.get_one(Face, unknown.id).cover_pose = None
+
+    # Act
+    people = service.people()
+
+    # Assert
+    assert next(card for card in people if card.id == person.id).example == portrait.thumbnail
+
+
+def test_legacy_face_pose_upgrade_preserves_corrections_and_assets(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """Backfill compatible legacy poses once without rerunning recognition or replacing assets."""
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    service.cluster(0.7, threading.Event())
+    person = service.people()[0]
+    face = service.faces(person_id=person.id)[0]
+    service.confirm([face.id])
+    assets = {path.name: path.read_bytes() for path in service.assets.iterdir()}
+    with store.engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE faces DROP COLUMN cover_pose")
+        connection.exec_driver_sql("UPDATE alembic_version SET version_num='0009_remove_ratings'")
+    database = Path(str(store.engine.url.database))
+    store.engine.dispose()
+
+    class PoseProvider(FakeProvider):
+        """Supply detector poses and simulate one legacy box the detector cannot verify."""
+
+        pose_calls = 0
+
+        def detect_cover_poses(self, image: Image.Image) -> list[tuple[FaceBox, CoverPose]]:
+            """Detect the original box except on the first call, where the box has shifted."""
+            self.pose_calls += 1
+            box = (0.25, 0.1, 0.6, 0.7) if self.pose_calls == 1 else (0.1, 0.1, 0.6, 0.7)
+            return [(box, CoverPose.FRONTAL)]
+
+    provider = PoseProvider()
+
+    # Act
+    store = Store(database)
+    service = FaceService(store)
+    first = service.index(provider, threading.Event())
+    repeated = service.index(provider, threading.Event())
+    with store.session() as session:
+        poses = list(session.scalars(select(Face.cover_pose)))
+        corrected = session.get_one(Face, face.id)
+
+    # Assert
+    assert first == repeated == (0, 0)
+    assert provider.calls == 0 and provider.pose_calls == 4
+    assert poses.count(CoverPose.FRONTAL) == 3 and poses.count(CoverPose.UNKNOWN) == 1
+    assert corrected.locked and corrected.person_id == person.id
+    assert {path.name: path.read_bytes() for path in service.assets.iterdir()} == assets

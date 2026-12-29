@@ -39,7 +39,7 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Background detection/aligned embeddings; normalized boxes, private external embeddings and face crops.
 - [x] Model fingerprinting, checksum-specific caching including zero-face results, corruption repair and retry.
 - [x] Automatic normalized-cosine grouping into anonymous people; no automatic real-world naming.
-- [x] Paginated People gallery with recent representative face crops sorted by group face count and inline
+- [x] Paginated People gallery with recent, preferably frontal portrait crops sorted by group face count and inline
   renaming. Double-click a group to open a dedicated review page with face thumbnails sorted by
   descending capture date and correction controls. Right-click a group for group actions.
 - [x] Settings → People contains model setup, manual indexing and regrouping controls, and the saved

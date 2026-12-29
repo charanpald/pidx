@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine
 
 from focal.database.store import Base
 
-REVISION = "0009_remove_ratings"
+REVISION = "0010_face_cover_pose"
 
 
 def upgrade_database(engine: Engine) -> None:
@@ -29,6 +29,7 @@ def upgrade_database(engine: Engine) -> None:
             "0006_browse",
             "0007_hidden_people",
             "0008_empty_trash",
+            "0009_remove_ratings",
         ):
             raise RuntimeError(f"Unsupported database revision: {revision}")
         operations = Operations(context)
@@ -84,4 +85,8 @@ def upgrade_database(engine: Engine) -> None:
             operations.add_column(
                 "people", Column("hidden", Boolean, nullable=False, server_default="0")
             )
+        if "cover_pose" not in {
+            column["name"] for column in inspect(connection).get_columns("faces")
+        }:
+            operations.add_column("faces", Column("cover_pose", Integer, nullable=True))
         operations.execute(f"UPDATE alembic_version SET version_num='{REVISION}'")
