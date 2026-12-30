@@ -34,12 +34,14 @@ runtime; CPU is the default and CUDA has not been validated in this session.
 | --- | ---: | --- |
 | [ViT-B/16 · Balanced](https://huggingface.co/laion/CLIP-ViT-B-16-laion2B-s34B-b88K) | 571 MiB | Default for new setups. A finer image patch grid than ViT-B/32 while keeping a similar checkpoint size. |
 | [ViT-B/32 · Fast](https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K) | 577 MiB | Lower compute cost. Existing setups and installations keep this preset if already selected. |
-| [ViT-L/14 · Higher accuracy](https://huggingface.co/laion/CLIP-ViT-L-14-laion2B-s32B-b82K) | 1,631 MiB | Stronger published zero-shot ImageNet result, with higher compute and memory requirements. |
+| [ViT-L/14 · Large](https://huggingface.co/laion/CLIP-ViT-L-14-laion2B-s32B-b82K) | 1,631 MiB | Higher compute and memory requirements. LAION reports a stronger ImageNet result, which measures image classification. |
 
 All three are LAION-2B checkpoints and their cards declare MIT and describe usage limitations.
 These models suggest labels for the whole image. Results depend on the vocabulary, threshold,
 and photos. The published ImageNet results do not measure the accuracy of custom tag vocabularies.
 The downloader pins each official repository revision, size and SHA-256.
+See the [local model comparison](PERFORMANCE.md#local-model-comparison) for CPU timings and
+how the presets behaved on generated search, tag and document examples.
 
 Downloading happens only after the explicit button click. The request contacts Hugging Face and its
 asset servers for public weights; it does not send photos, metadata, embeddings or query text. Partial

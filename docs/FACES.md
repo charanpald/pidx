@@ -34,6 +34,10 @@ These are three compatible choices, not a claim of universal accuracy ranking. A
 information comes from the [official model guide](https://github.com/deepinsight/insightface/blob/master/python-package/docs/model_zoo.md).
 Sizes and SHA-256 digests are pinned from the official [model-zoo release](https://github.com/deepinsight/insightface/releases/tag/model-zoo)
 metadata checked on 2026-11-21; download bytes differ from the unpacked model sizes in upstream tables.
+InsightFace reports stronger recognition results for Buffalo L than Buffalo SC on its model-zoo
+benchmarks. Antelope v2 uses a larger recognizer and is absent from that pack comparison. The
+[local model comparison](PERFORMANCE.md#local-model-comparison) reports CPU inference timings
+for Buffalo L and Antelope v2.
 
 1. Select a preset and review the displayed weight-license terms.
 2. Acknowledge that your intended use is permitted, then click **Download & use**.

@@ -390,7 +390,7 @@ CLIP_VIT_L14 = CheckpointArtifact(
     "7d129ed747e0ed53e82dfcc140382b51be66b56e6a9bdc3258afd2846e3bb019",
     "ViT-L-14",
     "https://huggingface.co/laion/CLIP-ViT-L-14-laion2B-s32B-b82K",
-    "ViT-L/14 · Higher accuracy",
+    "ViT-L/14 · Large",
     image_mean=(0.5, 0.5, 0.5),
     image_std=(0.5, 0.5, 0.5),
 )

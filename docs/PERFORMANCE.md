@@ -69,3 +69,38 @@ Tracemalloc excludes native Qt/Pillow/SQLite/Torch/FAISS allocations. The catalo
 establish 100k real-photo decoding, disk-cache, GPU or UI-rendering performance. Measure representative
 original formats, storage devices, monitors and AI providers before making those claims. Physical
 Wayland/X11 and screen-reader validation remain manual release checks.
+
+## Local model comparison
+
+The December 2026 comparison used already-installed weights with OpenCLIP 3.3.0 and ONNX Runtime
+1.26.0 on a Ryzen 5 5600X. The pidx adapters ran offline with two CPU inference threads. Each time
+is the median of seven warm calls. Image encoding includes preprocessing of a generated 640 × 480
+RGB image. Query encoding includes tokenization for one prompt. Model loading and catalog indexing
+are outside these timings.
+
+| LAION-2B encoder | Image encoding | Query encoding |
+| --- | ---: | ---: |
+| ViT-B/32 | 69 ms | 38 ms |
+| ViT-B/16 | 183 ms | 40 ms |
+| ViT-L/14 | 767 ms | 82 ms |
+
+All three returned the intended landscape first for three text queries over nine generated images.
+At the default 0.28 Autotags cutoff, B/32 suggested all three intended landscape tags, B/16 suggested
+two, and L/14 suggested one. This illustrates why a cosine cutoff can behave differently across
+model spaces. All three classified the generated receipt, letter and spreadsheet as documents and
+kept the six other images out of Documents. Explore excluded those three documents and the three
+generated text graphics for all models. In a separate Explore check, each of three landscape
+illustrations was compared with a darkened copy and a blurred copy. The original scored higher
+in five of six comparisons with B/32, three of six with B/16, and six of six with L/14. These
+fixtures check basic behavior. Real-photo retrieval, tag precision and recall, and agreement
+with human preferences for Explore remain unmeasured.
+
+| InsightFace pack | 640 × 640 detection pass | 112 × 112 recognition pass |
+| --- | ---: | ---: |
+| Buffalo L | 119 ms | 52 ms |
+| Antelope v2 | 119 ms | 95 ms |
+
+Face timing used generated input for detection and a generated crop for recognition. Accuracy on
+small or occluded faces, false merges, and missed matches needs labeled faces. The published model
+zoo provides comparative recognition results for Buffalo L and Buffalo SC. It omits Antelope v2
+from the recognition table. [InsightFace model zoo](https://github.com/deepinsight/insightface/blob/master/python-package/docs/model_zoo.md)
