@@ -29,9 +29,10 @@ Both screenshots show pidx using a demo catalog of generated landscape illustrat
 ## Install and run
 
 Use Python 3.12 or newer with venv/pip. On Debian/Ubuntu the host packages typically include
-`python3-venv libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0`; Fedora and Arch provide equivalent
-Qt graphics/XCB runtime libraries. Qt supports Wayland and X11 when the corresponding platform
-plugins and host libraries are available. Install ExifTool from your distribution for richer metadata.
+`python3-venv libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libpulse0 libva-drm2`.
+Fedora and Arch provide equivalent Qt graphics and multimedia runtime libraries. Qt supports Wayland
+and X11 when the corresponding platform plugins and host libraries are available. Install the `ffmpeg`
+package for video indexing and ExifTool for richer image metadata.
 
 ```sh
 python3 -m venv .venv

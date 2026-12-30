@@ -65,6 +65,8 @@ Build on the **oldest Linux/glibc baseline you support**. A PyInstaller bundle d
 glibc compatible with older distributions. CI targets Ubuntu 24.04/Python 3.12; the local development
 artifact was tested only on its build host. Use a clean base environment to avoid accidental optional
 libraries. Wayland/X11 and graphics/font dependencies still require a functioning host desktop.
+On Ubuntu 24.04, install `libpulse0` and `libva-drm2` alongside the Qt graphics packages before
+building so PyInstaller can resolve the native Qt Multimedia dependencies.
 
 ```sh
 .release-venv/bin/python packaging/build_appdir.py --output dist/pidx-0.1.0.AppDir
