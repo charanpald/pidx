@@ -144,7 +144,9 @@ def test_timeline_tree_filters_day_sections(qtbot: QtBot, tmp_path: Path) -> Non
     timeline = window.timeline_view
 
     # Act
-    window.sidebar.setCurrentItem(window.sidebar.findItems("Timeline", Qt.MatchFlag.MatchExactly)[0])
+    window.sidebar.setCurrentItem(
+        window.sidebar.findItems("Timeline", Qt.MatchFlag.MatchExactly)[0]
+    )
     qtbot.waitUntil(lambda: len(timeline.days) == 4)
 
     # Assert
