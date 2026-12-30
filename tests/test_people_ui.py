@@ -296,7 +296,7 @@ def test_people_photos_filter_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     window.show()
 
     # Act
-    window.sidebar.setCurrentRow(2)
+    window.sidebar.setCurrentItem(window.sidebar.findItems("People", Qt.MatchFlag.MatchExactly)[0])
     qtbot.waitUntil(lambda: window.people_view.people.count() == 2)
 
     # Assert

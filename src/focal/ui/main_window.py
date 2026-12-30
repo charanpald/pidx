@@ -137,19 +137,19 @@ class MainWindow(QMainWindow):
         self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._section_icons = {
             "All Photos": "photos",
-            "Timeline": "timeline",
-            "People": "people",
-            "Search": "search",
-            "Albums": "folder",
-            "Places": "places",
-            "Favorites": "star",
             "Recently Added": "recent",
-            "Duplicates": "copies",
-            "Trash": "trash",
-            "Autotags": "tags",
-            "Explore": "explore",
+            "Favorites": "star",
+            "Timeline": "timeline",
             "Videos": "video",
             "Documents": "document",
+            "Albums": "folder",
+            "People": "people",
+            "Places": "places",
+            "Search": "search",
+            "Explore": "explore",
+            "Autotags": "tags",
+            "Duplicates": "copies",
+            "Trash": "trash",
         }
         for name in self._section_icons:
             self.sidebar.addItem(name)
@@ -315,7 +315,7 @@ class MainWindow(QMainWindow):
         content.addWidget(bottom_bar)
         layout.addWidget(main_pane, 1)
         self.sidebar.currentTextChanged.connect(self.section)
-        self.sidebar.setCurrentRow(0)
+        self._select_section("All Photos")
         self.apply_theme()
         QApplication.styleHints().colorSchemeChanged.connect(self.apply_theme)
         self.sidebar.setAccessibleName("Library sections")
@@ -350,9 +350,9 @@ class MainWindow(QMainWindow):
         self.set_sidebar_visible(visible, remember=False)
         self.sidebar_action.toggled.connect(self.set_sidebar_visible)
         action(view_menu, "Focus &search", "Ctrl+F", self.focus_search)
-        action(view_menu, "All Photos", "Alt+1", lambda: self.sidebar.setCurrentRow(0))
-        action(view_menu, "People", "Alt+2", lambda: self.sidebar.setCurrentRow(2))
-        action(view_menu, "Search", "Alt+3", lambda: self.sidebar.setCurrentRow(3))
+        action(view_menu, "All Photos", "Alt+1", lambda: self._select_section("All Photos"))
+        action(view_menu, "People", "Alt+2", lambda: self._select_section("People"))
+        action(view_menu, "Search", "Alt+3", lambda: self._select_section("Search"))
         action(
             help_menu,
             "&Keyboard shortcuts",
@@ -398,8 +398,12 @@ class MainWindow(QMainWindow):
 
     def focus_search(self) -> None:
         """Open the Search view and focus its concept input."""
-        self.sidebar.setCurrentRow(3)
+        self._select_section("Search")
         self.search_view.query.setFocus()
+
+    def _select_section(self, name: str) -> None:
+        """Select a built-in sidebar section by its displayed name."""
+        self.sidebar.setCurrentItem(self.sidebar.findItems(name, Qt.MatchFlag.MatchExactly)[0])
 
     def apply_config(self, config: AppConfig) -> None:
         """Apply saved worker, cache and People preferences before refreshing folder monitoring."""
@@ -1057,7 +1061,7 @@ class MainWindow(QMainWindow):
         if self.closing or self.maintenance_mode:
             return
         self.return_to_gallery()
-        self.sidebar.setCurrentRow(0)
+        self._select_section("All Photos")
         self.import_folder(folder, reimport_emptied=True)
 
     def run_task(self, job: Job) -> None:

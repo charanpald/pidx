@@ -49,9 +49,12 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     qtbot.addWidget(window)
     window.show()
     qtbot.waitUntil(lambda: window.model.rowCount() == 4)
+    sections = [window.sidebar.item(row).text() for row in range(window.sidebar.count())]
 
     # Assert
     assert window.model.rowCount() == 4
+    assert sections[0] == "All Photos"
+    assert sections[-2:] == ["Duplicates", "Trash"]
 
     # Act
     qtbot.waitUntil(lambda: window.model.photo_at(0) is not None)
@@ -74,7 +77,7 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     assert all("rating" not in label.text().casefold() for label in search_labels)
 
     # Act
-    window.sidebar.setCurrentRow(7)
+    window.sidebar.setCurrentRow(sections.index("Recently Added"))
     recent_order = window.model.sort_key
     window.sidebar.setCurrentRow(0)
     library_order = window.model.sort_key
@@ -378,7 +381,9 @@ def test_sidebar_toggle_preserves_current_view(qtbot: QtBot, tmp_path: Path) -> 
     qtbot.addWidget(window)
     window.show()
     window.sidebar_action.setChecked(True)
-    window.sidebar.setCurrentRow(3)
+    window.sidebar.setCurrentItem(
+        window.sidebar.findItems("Search", QtCore.Qt.MatchFlag.MatchExactly)[0]
+    )
     window.activateWindow()
     qtbot.waitUntil(window.isActiveWindow)
     view_menu = window.menuBar().actions()[1].menu()
@@ -400,7 +405,7 @@ def test_sidebar_toggle_preserves_current_view(qtbot: QtBot, tmp_path: Path) -> 
 
     # Assert
     assert window.sidebar_panel.isVisible()
-    assert window.sidebar.currentRow() == 3
+    assert window.sidebar.currentItem().text() == "Search"
     assert window.sidebar_action.isChecked()
     assert window.settings.value("sidebar_visible", type=bool) is True
 

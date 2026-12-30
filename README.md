@@ -20,11 +20,11 @@ Both screenshots show pidx using a demo catalog of generated landscape illustrat
 
 ### Photo library
 
-![pidx All Photos view with the navigation sidebar and a grid of 12 sample images](docs/screenshots/library.png)
+![pidx All Photos with 12 sample images and Trash at the bottom of the library navigation](docs/screenshots/library.png)
 
 ### Photo viewer
 
-![pidx photo viewer with a landscape open and controls for navigation, zoom, rotation, and favorites](docs/screenshots/viewer.png)
+![pidx photo viewer displaying a sample landscape with navigation, zoom, rotation, full-screen, and favorite controls](docs/screenshots/viewer.png)
 
 ## Install and run
 
