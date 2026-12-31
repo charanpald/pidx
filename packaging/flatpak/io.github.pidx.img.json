@@ -5,7 +5,7 @@
   "sdk": "org.freedesktop.Sdk",
   "command": "pidx",
   "finish-args": [
-    "--socket=wayland", "--socket=fallback-x11", "--share=ipc", "--device=dri",
+    "--socket=wayland", "--socket=fallback-x11", "--socket=pulseaudio", "--share=ipc", "--device=dri",
     "--filesystem=xdg-pictures:ro"
   ],
   "modules": [{

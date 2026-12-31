@@ -76,8 +76,9 @@ is not implemented. Durable local AI job recovery is included in Phase 4.
 Face grouping uses up to four diverse examples per person and model, prioritizes confirmed faces
 and keeps close calls as separate suggestions. People reviews possible duplicates of the selected
 group in one cancellable dialog with example crops side by side. Merge review requires evidence
-from two photos in each group and samples across capture dates to find splits when appearances change. Keeping groups
-separate saves negative matches for regrouping.
+from two photos in each group and samples across capture dates to find splits when appearances change.
+Batch People review shows up to twelve dated comparisons at once and applies the selected merge and
+keep-separate decisions in one transaction. Keeping groups separate saves negative matches for regrouping.
 
 ## Phase 3 — semantic search: implemented
 
@@ -388,7 +389,7 @@ photo checks. Model preparation, face grouping and vector-index builds show acti
 ## Viewer and navigation controls
 
 - [x] Full-screen photo viewer with F11 and Escape support.
-- [x] Collapsible library sidebar controlled from the View menu with a saved visibility preference.
+- [x] Compact library section picker, with an optional sidebar and a saved layout preference.
 - [x] Settings dialog in the File menu with grouped controls and palette-aware styling.
 - [x] Settings → Appearance offers persistent System, Light and Dark themes.
 - [x] Right-click the open photo for favorite, file path and view controls, plus person renaming on a face.
@@ -408,9 +409,12 @@ Resume AI indexing can process them on demand.
 
 - [x] Scan local MP4, MOV, M4V, MKV, WebM, AVI, and MPEG files, store video metadata and
   bounded thumbnails, and browse them in the Videos sidebar section.
-- [x] Play, pause, seek, and mute videos in the existing viewer with Qt Multimedia and icon buttons.
+- [x] Play videos on click, with pause, seek, mute, and saved volume controls in the Qt Multimedia viewer.
+- [x] Use the current system audio output during playback and grant the Flatpak audio socket.
 - [x] Explicit local Whisper transcription with user-selected weights, timestamped transcripts,
   and spoken phrase search across saved video transcripts.
+- [x] An explicit, cancellable download of pinned Whisper Base, whisper-cli, FFmpeg, and ffprobe
+  for desktop Linux x86-64 and ARM64, with private staging and atomic activation.
 - [x] Browse document images in Documents. Manual inclusion and exclusion are catalog
   tag decisions. Optional local semantic indexing classifies likely documents against
   the current image checksum and retains manual decisions.

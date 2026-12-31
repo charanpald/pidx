@@ -1,7 +1,6 @@
 """Transcribe a local video with a user-installed Whisper CLI and local weights."""
 
 import json
-import shutil
 import subprocess
 import threading
 from collections.abc import Callable
@@ -9,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from focal.core.media_tools import media_executable
 from focal.core.videos import LOCAL_VIDEO_INPUT_OPTIONS
 
 
@@ -75,9 +75,9 @@ def transcribe_video(
     video: Path, model: Path, cancel: threading.Event, progress: Callable[[str], None]
 ) -> list[SpeechSegment] | None:
     """Extract the first local audio track and run multilingual Whisper without downloads."""
-    ffmpeg, whisper = shutil.which("ffmpeg"), shutil.which("whisper-cli")
+    ffmpeg, whisper = media_executable("ffmpeg"), media_executable("whisper-cli")
     if ffmpeg is None or whisper is None:
-        raise OSError("Install ffmpeg and whisper-cli and make them available on PATH.")
+        raise OSError("Use Download Whisper setup, or install ffmpeg and whisper-cli on PATH.")
     with TemporaryDirectory(prefix="pidx-transcript-") as directory:
         audio = Path(directory) / "audio.wav"
         output = Path(directory) / "transcript"

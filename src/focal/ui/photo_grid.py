@@ -15,7 +15,13 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import QIcon, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import (
+    QApplication,
+    QListView,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+)
 
 from focal.core.jobs import Job
 from focal.core.search import SearchFilters
@@ -422,7 +428,19 @@ class PhotoGrid(QListView):
         self.setUniformItemSizes(True)
         self.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
         self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.clicked.connect(self.open_clicked_video)
         self.resize_thumbnails(160)
+
+    def open_clicked_video(self, index: QModelIndex) -> None:
+        """Activate a video on a plain click and leave modified clicks for selection."""
+        if QApplication.keyboardModifiers() != Qt.KeyboardModifier.NoModifier:
+            return
+        model = index.model()
+        if not isinstance(model, PhotoModel):
+            return
+        photo = model.photo_at(index.row())
+        if photo is not None and photo.is_video:
+            self.activated.emit(index)
 
     def resize_thumbnails(self, size: int) -> None:
         """Reserve balanced gutters and compact vertical spacing around rounded thumbnails."""

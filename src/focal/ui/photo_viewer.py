@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
-from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSettings, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QGraphicsRectItem,
@@ -132,12 +132,14 @@ class PhotoViewer(QtWidgets.QWidget):
         face_service: FaceService | None = None,
         transcripts_enabled: bool = False,
         start_video_ms: int | None = None,
+        settings: QSettings | None = None,
     ) -> None:
         """Bind filtered navigation and view controls to background original-image decoding."""
         super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Window)
         self.embedded = embedded
         self.transcripts_enabled = transcripts_enabled
         self.start_video_ms = start_video_ms
+        self.settings = settings
         self.face_service = face_service
         self.face_job: Job | None = None
         self.face_regions: list[FaceRegion] = []
@@ -392,7 +394,7 @@ class PhotoViewer(QtWidgets.QWidget):
     def open_video(self, photo: Photo) -> None:
         """Swap the image canvas for the inline player without changing viewer navigation."""
         if self.video is None:
-            self.video = VideoPlayer(self)
+            self.video = VideoPlayer(self, self.settings)
             self.video.output.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self.video.output.customContextMenuRequested.connect(self.video_menu)
             self.viewer_layout.insertWidget(

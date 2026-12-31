@@ -7,10 +7,12 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtMultimedia import QAudioBuffer, QAudioBufferOutput, QAudioDevice
+from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 from pytestqt.qtbot import QtBot
 from test_core import dataset
 
@@ -20,6 +22,31 @@ from focal.core.thumbnails import load_thumbnail
 from focal.database.store import Store
 from focal.services.tags import TagService
 from focal.ui.main_window import MainWindow
+from focal.ui.video_player import VideoPlayer
+
+
+def test_video_audio_rebinds_when_the_system_changes_output(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Route video audio to the new default without losing the user's mute choice."""
+    # Arrange
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    view = VideoPlayer(parent)
+    view.audio.setMuted(True)
+    new_device = Mock(spec=QAudioDevice)
+    new_device.isNull.return_value = False
+    set_device = Mock()
+    monkeypatch.setattr(view.audio_devices, "defaultAudioOutput", Mock(return_value=new_device))
+    monkeypatch.setattr(view.audio, "setDevice", set_device)
+
+    # Act
+    view.audio_devices.audioOutputsChanged.emit()
+
+    # Assert
+    set_device.assert_called_once_with(new_device)
+    assert view.audio.isMuted()
+    assert view.mute.accessibleName() == "Unmute"
 
 
 def test_video_import_viewer_and_thumbnail_recovery(
@@ -27,6 +54,7 @@ def test_video_import_viewer_and_thumbnail_recovery(
 ) -> None:
     """Catalog a generated clip, play it in the video gallery, and release it on Back."""
     # Arrange
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None or shutil.which("ffprobe") is None:
         pytest.skip("Local FFmpeg tools are required to generate and index a synthetic clip")
@@ -45,7 +73,9 @@ def test_video_import_viewer_and_thumbnail_recovery(
             "-f",
             "lavfi",
             "-i",
-            "anullsrc=r=48000:cl=stereo",
+            "sine=frequency=440:sample_rate=48000",
+            "-af",
+            "volume=0.1",
             "-t",
             "3",
             "-c:v",
@@ -82,18 +112,44 @@ def test_video_import_viewer_and_thumbnail_recovery(
     Path(video.thumbnail).unlink()
     thumbnail = load_thumbnail(video)
     window = MainWindow(store, cache)
+    window.settings = QSettings(str(tmp_path / "video-settings.ini"), QSettings.Format.IniFormat)
     qtbot.addWidget(window)
     window.show()
     window.sidebar.setCurrentItem(window.sidebar.findItems("Videos", Qt.MatchFlag.MatchExactly)[0])
     qtbot.waitUntil(lambda: window.model.rowCount() == 1)
-    window.open_photo(window.model.index(0))
+    index = window.model.index(0)
+    qtbot.waitUntil(
+        lambda: window.model.photo_at(0) is not None and window.grid.visualRect(index).isValid()
+    )
+    point = window.grid.visualRect(index).center()
+    qtbot.mouseClick(
+        window.grid.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.ControlModifier,
+        pos=point,
+    )
+
+    # Assert
+    assert window.viewer is None and window.grid.selectionModel().isSelected(index)
+
+    # Act
+    qtbot.mouseClick(window.grid.viewport(), Qt.MouseButton.LeftButton, pos=point)
     viewer = window.viewer
     assert viewer is not None
     qtbot.waitUntil(lambda: viewer.video is not None)
     player = viewer.video
     assert player is not None
-    qtbot.waitUntil(lambda: player.player.duration() > 0)
-    play_icon = player.play_button.icon().pixmap(18, 18).toImage()
+    audio_buffers = QAudioBufferOutput(player)
+    decoded_frames: list[int] = []
+
+    def receive_audio(buffer: QAudioBuffer) -> None:
+        """Count frames of decoded audio independently of the host sound server."""
+        decoded_frames.append(buffer.frameCount())
+
+    audio_buffers.audioBufferReceived.connect(receive_audio)
+    player.player.setAudioBufferOutput(audio_buffers)
+    qtbot.waitUntil(lambda: player.player.isPlaying() and sum(decoded_frames) > 0)
+    pause_icon = player.play_button.icon().pixmap(18, 18).toImage()
     audio_icon = player.mute.icon().pixmap(18, 18).toImage()
     visible_buttons = [
         button for button in viewer.toolbar_bar.findChildren(QPushButton) if button.isVisible()
@@ -111,18 +167,12 @@ def test_video_import_viewer_and_thumbnail_recovery(
         not button.text() and button.toolTip() and not button.icon().isNull()
         for button in [*visible_buttons, player.play_button, player.mute]
     )
-    assert player.play_button.accessibleName() == "Play"
-    assert player.mute.accessibleName() == "Mute"
-
-    # Act
-    player.play_button.click()
-    qtbot.waitUntil(lambda: player.player.position() > 0)
-
-    # Assert
     assert not thumbnail.isNull()
     assert player.player.isPlaying()
+    assert player.player.hasAudio() and player.player.audioOutput() is player.audio
+    assert not player.audio.isMuted() and player.audio.volume() > 0
     assert player.play_button.accessibleName() == "Pause"
-    assert player.play_button.icon().pixmap(18, 18).toImage() != play_icon
+    assert player.mute.accessibleName() == "Mute"
     assert viewer.total == 1
     assert viewer.current is not None and viewer.current.id == video.id
 
@@ -131,14 +181,20 @@ def test_video_import_viewer_and_thumbnail_recovery(
     player.seek.setValue(1500)
     qtbot.waitUntil(lambda: player.player.position() == 1500)
     player.mute.click()
+    player.volume.setValue(40)
+    player.volume.setFocus()
+    qtbot.keyClick(player.volume, Qt.Key.Key_Left)
     viewer.fullscreen_button.click()
 
     # Assert
     assert not player.player.isPlaying()
     assert player.play_button.accessibleName() == "Play"
-    assert player.play_button.icon().pixmap(18, 18).toImage() == play_icon
+    assert player.play_button.icon().pixmap(18, 18).toImage() != pause_icon
     assert player.audio.isMuted() and player.mute.accessibleName() == "Unmute"
     assert player.mute.icon().pixmap(18, 18).toImage() != audio_icon
+    assert player.volume.value() == 35 and player.volume.accessibleName() == "Video volume"
+    assert player.audio.volume() == pytest.approx(0.35)
+    assert player.volume.toolTip() == "Volume 35%"
     assert window.isFullScreen()
     assert not viewer.fullscreen_button.text()
     assert viewer.fullscreen_button.accessibleName() == "Exit full screen"
@@ -219,10 +275,18 @@ def test_video_import_viewer_and_thumbnail_recovery(
     qtbot.waitUntil(lambda: result_viewer.video is not None)
     result_player = result_viewer.video
     assert result_player is not None
-    qtbot.waitUntil(lambda: result_player.player.position() == 1500)
+    positions = [result_player.player.position()]
+    result_player.player.positionChanged.connect(positions.append)
+    qtbot.waitUntil(
+        lambda: result_player.player.isPlaying() and result_player.player.position() >= 1500
+    )
 
     # Assert
     assert result_viewer.current is not None and result_viewer.current.id == video.id
+    assert next(position for position in positions if position > 0) >= 1500
+    assert result_player.volume.value() == 35 and result_player.audio.volume() == pytest.approx(
+        0.35
+    )
 
     # Cleanup
     qtbot.waitUntil(lambda: not window.busy())

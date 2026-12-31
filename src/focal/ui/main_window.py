@@ -13,6 +13,7 @@ from PySide6.QtCore import QSettings, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -165,6 +166,13 @@ class MainWindow(QMainWindow):
         content = QVBoxLayout(main_pane)
         content.setContentsMargins(24, 16, 24, 12)
         content.setSpacing(12)
+        self.section_picker = QComboBox()
+        self.section_picker.setAccessibleName("Library section")
+        self.section_picker.setToolTip("Switch library section")
+        self.section_picker.setIconSize(QtCore.QSize(18, 18))
+        self.section_picker.addItems(list(self._section_icons))
+        self.section_picker.textActivated.connect(self._select_section)
+        content.addWidget(self.section_picker, alignment=Qt.AlignmentFlag.AlignLeft)
         self.pause_ai = QAction(self)
         self.pause_ai.triggered.connect(self.toggle_ai_indexing)
         self.gallery_header = QWidget()
@@ -355,7 +363,7 @@ class MainWindow(QMainWindow):
         self.sidebar_action.setCheckable(True)
         self.sidebar_action.setShortcut(QKeySequence("F9"))
         view_menu.addAction(self.sidebar_action)
-        visible = self.settings.value("sidebar_visible", True, type=bool) is True
+        visible = self.settings.value("sidebar_visible", False, type=bool) is True
         self.sidebar_action.setChecked(visible)
         self.set_sidebar_visible(visible, remember=False)
         self.sidebar_action.toggled.connect(self.set_sidebar_visible)
@@ -399,10 +407,12 @@ class MainWindow(QMainWindow):
             self.rescan_folders()
 
     def set_sidebar_visible(self, visible: bool, *, remember: bool = True) -> None:
-        """Restore or hide navigation without changing the active library view."""
-        if not visible and self.sidebar.hasFocus():
-            (self.grid if self.grid.isVisible() else self.menuBar()).setFocus()
+        """Switch between navigation controls without changing the active library view."""
+        had_navigation_focus = self.sidebar.hasFocus() or self.section_picker.hasFocus()
         self.sidebar_panel.setVisible(visible)
+        self.section_picker.setVisible(not visible)
+        if had_navigation_focus:
+            (self.sidebar if visible else self.section_picker).setFocus()
         if remember:
             self.settings.setValue("sidebar_visible", visible)
 
@@ -412,8 +422,12 @@ class MainWindow(QMainWindow):
         self.search_view.query.setFocus()
 
     def _select_section(self, name: str) -> None:
-        """Select a built-in sidebar section by its displayed name."""
-        self.sidebar.setCurrentItem(self.sidebar.findItems(name, Qt.MatchFlag.MatchExactly)[0])
+        """Activate a section from either navigation control or a shortcut."""
+        item = self.sidebar.findItems(name, Qt.MatchFlag.MatchExactly)[0]
+        if item is self.sidebar.currentItem() and name == "People" and not self.showing_people:
+            self.section(name)
+        else:
+            self.sidebar.setCurrentItem(item)
 
     def apply_config(self, config: AppConfig) -> None:
         """Apply saved worker, cache and People preferences before refreshing folder monitoring."""
@@ -984,7 +998,9 @@ class MainWindow(QMainWindow):
             QSplitter::handle {{ background: palette(mid); width: 1px; height: 1px; }}
             """)
         for row, glyph in enumerate(self._section_icons.values()):
-            self.sidebar.item(row).setIcon(ui_icon(glyph, palette))
+            icon = ui_icon(glyph, palette)
+            self.sidebar.item(row).setIcon(icon)
+            self.section_picker.setItemIcon(row, icon)
         self.empty_add.setIcon(ui_icon("add", palette, accent=True))
         self.empty_icon.setPixmap(ui_icon("photos", palette).pixmap(QtCore.QSize(34, 34)))
         self.person_back.setIcon(ui_icon("back", palette))
@@ -1020,7 +1036,8 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def section(self, name: str) -> None:
-        """Activate the requested sidebar view while preserving its appropriate controls."""
+        """Activate the requested library view and keep the compact picker in sync."""
+        self.section_picker.setCurrentText(name)
         self.extra_section = name if name in self.extra_views else ""
         self.search_transcripts_button.setVisible(name == "Videos")
         self.gallery_header.setVisible(not self.extra_section and name not in ("People", "Search"))
@@ -1415,6 +1432,7 @@ class MainWindow(QMainWindow):
             face_service=self.face_service,
             transcripts_enabled=True,
             start_video_ms=start_video_ms,
+            settings=self.settings,
         )
         self.viewer = viewer
         viewer.backRequested.connect(self.return_to_gallery)
@@ -1455,7 +1473,7 @@ class MainWindow(QMainWindow):
         viewer = self.viewer
         if viewer is not None and viewer.current is not None and viewer.current.id == photo_id:
             if viewer.video is not None:
-                viewer.video.seek_to(start_ms)
+                viewer.video.play_from(start_ms)
             return
         self.return_to_gallery()
         self.show_photo(0, {"ranked_ids": (photo_id,)}, start_video_ms=start_ms)

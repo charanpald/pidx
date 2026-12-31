@@ -370,44 +370,79 @@ def test_appearance_setting_applies_and_reopens(
     qtbot.waitUntil(lambda: not reopened.isVisible())
 
 
-def test_sidebar_toggle_preserves_current_view(qtbot: QtBot, tmp_path: Path) -> None:
-    """Keep the current section while collapsing and restoring the sidebar."""
+def test_sidebar_toggle_preserves_current_view(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Navigate with the compact picker and synchronize the optional sidebar and shortcuts."""
 
     # Arrange
-    window = MainWindow(Store(tmp_path / "library.sqlite"), tmp_path / "cache")
-    window.settings = QtCore.QSettings(
+    preferences = QtCore.QSettings(
         str(tmp_path / "preferences.ini"), QtCore.QSettings.Format.IniFormat
     )
+
+    def settings(organization: str, application: str) -> QtCore.QSettings:
+        """Provide fresh preferences to verify the compact layout is the default."""
+        return preferences
+
+    monkeypatch.setattr("focal.ui.main_window.QSettings", settings)
+    window = MainWindow(Store(tmp_path / "library.sqlite"), tmp_path / "cache")
     qtbot.addWidget(window)
     window.show()
-    window.sidebar_action.setChecked(True)
-    window.sidebar.setCurrentItem(
-        window.sidebar.findItems("Search", QtCore.Qt.MatchFlag.MatchExactly)[0]
-    )
     window.activateWindow()
     qtbot.waitUntil(window.isActiveWindow)
     view_menu = window.menuBar().actions()[1].menu()
     file_menu = window.menuBar().actions()[0].menu()
 
     # Act
-    window.sidebar_action.trigger()
+    window.section_picker.setFocus()
+    qtbot.keyClick(window.section_picker, QtCore.Qt.Key.Key_Down)
 
     # Assert
     assert isinstance(view_menu, QtWidgets.QMenu) and window.sidebar_action in view_menu.actions()
     assert isinstance(file_menu, QtWidgets.QMenu) and window.pause_ai in file_menu.actions()
     assert window.sidebar_panel.isHidden()
+    assert window.section_picker.isVisible() and window.section_picker.hasFocus()
+    assert window.section_picker.count() == window.sidebar.count()
+    assert window.section_picker.accessibleName() == "Library section"
+    assert (
+        window.section_picker.currentText()
+        == window.sidebar.currentItem().text()
+        == "Recently Added"
+    )
+    assert window.model.sort_key == "imported"
     assert not window.sidebar_action.isChecked()
+
+    # Act
+    qtbot.keyClick(window, QtCore.Qt.Key.Key_3, QtCore.Qt.KeyboardModifier.AltModifier)
+    qtbot.waitUntil(window.search_view.isVisible)
+    compact_width = window.search_view.width()
+
+    # Assert
     assert window.showing_search
-    assert window.settings.value("sidebar_visible", type=bool) is False
+    assert window.section_picker.currentText() == "Search"
 
     # Act
     qtbot.keyClick(window, QtCore.Qt.Key.Key_F9)
+    qtbot.waitUntil(lambda: window.search_view.width() < compact_width)
 
     # Assert
     assert window.sidebar_panel.isVisible()
+    assert window.section_picker.isHidden() and window.sidebar.hasFocus()
     assert window.sidebar.currentItem().text() == "Search"
     assert window.sidebar_action.isChecked()
     assert window.settings.value("sidebar_visible", type=bool) is True
+
+    # Act
+    window.sidebar.setCurrentItem(
+        window.sidebar.findItems("Videos", QtCore.Qt.MatchFlag.MatchExactly)[0]
+    )
+    window.sidebar_action.trigger()
+
+    # Assert
+    assert window.sidebar_panel.isHidden() and window.section_picker.hasFocus()
+    assert window.section_picker.currentText() == "Videos"
+    assert window.search_transcripts_button.isVisible()
+    assert window.settings.value("sidebar_visible", type=bool) is False
 
     # Cleanup
     qtbot.waitUntil(lambda: not window.tasks and window.pool.activeThreadCount() == 0)

@@ -63,6 +63,7 @@ from focal.ai.models import (
 )
 from focal.core.job_journal import JobJournal
 from focal.core.jobs import Job
+from focal.ui.batch_people_review import BATCH_SIZE, BatchPeopleReviewDialog, BatchPreview
 from focal.ui.face_settings import FaceSettings
 from focal.ui.icons import ui_icon
 from focal.ui.merge_review import MergeReviewDialog
@@ -204,7 +205,7 @@ class PeopleView(QWidget):
         self.jobs: set[Job] = set()
         self.mutations: set[Job] = set()
         self.running: Job | None = None
-        self.merge_review_dialog: MergeReviewDialog | None = None
+        self.merge_review_dialog: MergeReviewDialog | BatchPeopleReviewDialog | None = None
         self.merge_review_job: Job | None = None
         self.index_paused = False
         self.pending_index = False
@@ -272,7 +273,13 @@ class PeopleView(QWidget):
         self.merge_review_button = QPushButton("Review possible merges…")
         self.merge_review_button.setToolTip("Look for another group matching the selected person")
         self.merge_review_button.clicked.connect(self.review_possible_merges)
-        gallery_layout.addWidget(self.merge_review_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.batch_review_button = QPushButton("Batch People review…")
+        self.batch_review_button.clicked.connect(self.review_people_batch)
+        review_actions = QHBoxLayout()
+        review_actions.addWidget(self.merge_review_button)
+        review_actions.addWidget(self.batch_review_button)
+        review_actions.addStretch(1)
+        gallery_layout.addLayout(review_actions)
         paging = QHBoxLayout()
         self.prev = QPushButton("Previous people")
         self.prev.clicked.connect(lambda: self.page_people(-1))
@@ -570,10 +577,9 @@ class PeopleView(QWidget):
         self.people.setDragEnabled(idle)
         self.name_conflict.merge_button.setEnabled(idle)
         can_review_merges = self.selected is not None and not self.selected.hidden
-        self.merge_review_button.setVisible(can_review_merges)
-        self.merge_review_button.setEnabled(
-            idle and can_review_merges and self.merge_review_dialog is None
-        )
+        for button in (self.merge_review_button, self.batch_review_button):
+            button.setVisible(can_review_merges)
+            button.setEnabled(idle and can_review_merges and self.merge_review_dialog is None)
         can_edit_faces = bool(self.faces.selectedItems()) and idle
         for button in self.face_actions:
             button.setEnabled(can_edit_faces)
@@ -1002,18 +1008,113 @@ class PeopleView(QWidget):
                 current = None
                 find_next()
 
-        def closed(_: int) -> None:
-            """Cancel the outstanding lookup and let any submitted decision finish."""
-            self.merge_review_dialog = None
-            if self.merge_review_job is not None:
-                self.merge_review_job.cancel.set()
-            self.update_actions()
-
         dialog.decisionRequested.connect(decide)
         dialog.skipRequested.connect(skip)
-        dialog.finished.connect(closed)
+        dialog.finished.connect(self.close_merge_review)
         dialog.open()
         find_next()
+
+    def close_merge_review(self, _result: int) -> None:
+        """Cancel the outstanding lookup and let any submitted decisions finish."""
+        self.merge_review_dialog = None
+        if self.merge_review_job is not None:
+            self.merge_review_job.cancel.set()
+        self.update_actions()
+
+    def review_people_batch(self) -> None:
+        """Review pages of candidates for the selected group on the serialized face worker."""
+        person = self.selected
+        if (
+            person is None
+            or person.hidden
+            or self.mutations
+            or self.running is not None
+            or self.merge_review_dialog is not None
+        ):
+            return
+        person_id, threshold = person.id, self.config.similarity
+        excluded_ids: set[int] = set()
+        dialog = BatchPeopleReviewDialog(self)
+        self.merge_review_dialog = dialog
+
+        def failed(traceback: str) -> None:
+            """Report an unsuccessful batch while keeping any staged choices available."""
+            if self.merge_review_dialog is dialog:
+                dialog.show_error(traceback.strip().splitlines()[-1])
+
+        def load_batch() -> None:
+            """Fetch the strongest remaining candidates using the current surviving identity."""
+            if self.merge_review_dialog is not dialog:
+                return
+            anchor_id, excluded = person_id, frozenset(excluded_ids)
+            dialog.set_busy("Looking for possible matches…")
+
+            def read(
+                cancel: threading.Event, progress: Callable[[str], None]
+            ) -> tuple[list[BatchPreview], bool]:
+                """Rank the next page and decode only its private preview images."""
+                suggestions = self.service.suggest_merges(
+                    anchor_id, threshold, cancel, limit=BATCH_SIZE + 1, excluded_person_ids=excluded
+                )
+                previews = []
+                for pair in suggestions[:BATCH_SIZE]:
+                    if cancel.is_set():
+                        return [], False
+                    previews.append(
+                        (pair, QImage(pair.source.thumbnail), QImage(pair.target.thumbnail))
+                    )
+                return previews, len(suggestions) > BATCH_SIZE
+
+            def ready(result: tuple[list[BatchPreview], bool]) -> None:
+                """Replace the visible rows only if this batch review remains open."""
+                if self.merge_review_dialog is dialog and not job.cancel.is_set():
+                    dialog.show_batch(anchor_id, *result)
+
+            def finished() -> None:
+                """Release this lookup without disturbing a subsequent one."""
+                if self.merge_review_job is job:
+                    self.merge_review_job = None
+
+            job = Job(read)
+            self.merge_review_job = job
+            job.signals.result.connect(ready)
+            job.signals.finished.connect(finished)
+            self.submit(job, mutation=True, on_error=failed)
+
+        def skip_batch() -> None:
+            """Skip this page for the current review without editing any groups."""
+            excluded_ids.update(pair.other(person_id).person_id for pair, _ in dialog.choices)
+            load_batch()
+
+        def apply_batch() -> None:
+            """Commit explicit choices and advance after the entire transaction succeeds."""
+            decisions = dialog.decisions()
+            if not decisions:
+                return
+            dialog.set_busy("Saving decisions…")
+            anchor_id = person_id
+            page_ids = {pair.other(anchor_id).person_id for pair, _ in dialog.choices}
+            job = Job(
+                lambda cancel, progress: self.service.decide_merge_batch(anchor_id, decisions)
+            )
+
+            def saved(surviving_id: int) -> None:
+                """Refresh the gallery and continue from the group kept by the decisions."""
+                nonlocal person_id
+                person_id = surviving_id
+                excluded_ids.update(page_ids)
+                self.reload()
+                self.changed.emit()
+                load_batch()
+
+            job.signals.result.connect(saved)
+            self.submit(job, mutation=True, on_error=failed)
+
+        dialog.applyRequested.connect(apply_batch)
+        dialog.skipRequested.connect(skip_batch)
+        dialog.finished.connect(self.close_merge_review)
+        dialog.open()
+        load_batch()
 
     def merge(self) -> None:
         """Merge selected identities through the serialized correction service."""

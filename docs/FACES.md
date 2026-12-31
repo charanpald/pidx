@@ -133,6 +133,14 @@ the review and keeps decisions already made. If a preview is unavailable, **Skip
 saving a decision for that pair.
 Groups with overlapping photos, prior negative matches, different saved names, or incompatible models
 are excluded from merge review.
+
+For several possible duplicates, select a group and choose **Batch People review…**. Each page shows
+up to twelve side-by-side comparisons with capture dates. Choose **Merge** or **Keep separate** on the
+rows you want to review, then select **Apply decisions**. The dialog shows which group a merge keeps.
+If any chosen merge conflicts with a photo or prior decision, the batch stays open so you can revise
+your choices. **Leave for later** preserves the group, and **Skip this batch** advances without saving
+the page. **Cancel** discards unapplied choices and keeps batches already saved.
+
 Right-click a group for its face matches, photos, and group corrections. Choose **Hide person** to
 remove the group from People and person-photo filters. To reverse it, enable **Show ignored groups**
 in **Settings → People**, save, then right-click the hidden group and choose **Restore person**.

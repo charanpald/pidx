@@ -8,6 +8,8 @@ from typing import Any
 
 from PIL import Image
 
+from focal.core.media_tools import media_executable
+
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mpg", ".mpeg"})
 LOCAL_VIDEO_INPUT_OPTIONS = (
     "-protocol_whitelist",
@@ -20,8 +22,11 @@ LOCAL_VIDEO_INPUT_OPTIONS = (
 def _read_video(tool: str, arguments: tuple[str, ...]) -> bytes:
     """Run a local decoder with a deadline and return its metadata or single frame."""
     try:
+        command = media_executable(tool)
+        if command is None:
+            raise FileNotFoundError(tool)
         return subprocess.run(
-            (tool, "-v", "error", *arguments),
+            (command, "-v", "error", *arguments),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

@@ -9,7 +9,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import groupby
 from pathlib import Path
 from time import monotonic
@@ -113,6 +113,7 @@ class MergeExample:
     person_id: int
     name: str
     thumbnail: str
+    capture: str = ""
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,28 @@ class MergeSuggestion:
 
     source: MergeExample
     target: MergeExample
+
+    def other(self, person_id: int) -> MergeExample:
+        """Return the candidate paired with the selected group."""
+        if self.source.person_id == person_id:
+            return self.target
+        if self.target.person_id == person_id:
+            return self.source
+        raise ValueError("The suggestion does not include the selected group.")
+
+
+def batch_merge_destination(person_id: int, merges: Iterable[MergeSuggestion]) -> int:
+    """Prefer a named identity and reject batches that would combine distinct saved names."""
+    names: dict[str, int] = {}
+    for suggestion in merges:
+        for example in (suggestion.target, suggestion.source):
+            if example.name:
+                key = example.name.casefold()
+                if example.person_id == person_id or key not in names:
+                    names[key] = example.person_id
+    if len(names) > 1:
+        raise ValueError("Groups with different saved names cannot be merged together.")
+    return next(iter(names.values()), person_id)
 
 
 class FaceService:
@@ -426,10 +449,27 @@ class FaceService:
 
         Exclusions let a review session pass over unavailable previews without saving a rejection.
         """
+        suggestions = self.suggest_merges(
+            person_id, threshold, cancel, limit=1, excluded_person_ids=excluded_person_ids
+        )
+        return suggestions[0] if suggestions else None
+
+    def suggest_merges(
+        self,
+        person_id: int,
+        threshold: float,
+        cancel: threading.Event,
+        *,
+        limit: int = 12,
+        excluded_person_ids: frozenset[int] = frozenset(),
+    ) -> list[MergeSuggestion]:
+        """Find a bounded batch of distinct candidates ranked by independent photo evidence."""
+        if limit < 1:
+            return []
         with self.store.session() as session:
             person = session.get(Person, person_id)
             if person is None or person.hidden or person.merged_into is not None:
-                return None
+                return []
             own_faces = (
                 face for face, _ in self._merge_review_rows(session, Face.person_id == person_id)
             )
@@ -441,19 +481,19 @@ class FaceService:
                 model_id: samples for model_id, samples in own_samples.items() if len(samples) >= 2
             }
             if not own_samples or cancel.is_set():
-                return None
+                return []
             blocked = self._merge_conflicts(session, person_id) | excluded_person_ids
             candidates = self._merge_review_rows(
                 session, Face.person_id != person_id, Face.model_id.in_(own_samples)
             )
-            best_score = max(0.60, threshold - 0.04)
-            best = None
+            minimum_score = max(0.60, threshold - 0.04)
+            ranked: dict[int, tuple[float, MergeSuggestion]] = {}
             for (candidate_id, model_id, name), rows in groupby(
                 candidates,
                 key=lambda row: (row[0].person_id, row[0].model_id, row[1]),
             ):
                 if cancel.is_set():
-                    return None
+                    return []
                 if (
                     candidate_id is None
                     or candidate_id in blocked
@@ -461,20 +501,45 @@ class FaceService:
                 ):
                     continue
                 samples = self._merge_samples(row[0] for row in rows)
-                evidence = self._merge_evidence(own_samples[model_id], samples, best_score)
+                cutoff = ranked[candidate_id][0] if candidate_id in ranked else minimum_score
+                evidence = self._merge_evidence(own_samples[model_id], samples, cutoff)
                 if evidence is None:
                     continue
-                best_score, own_face, other_face = evidence
+                score, own_face, other_face = evidence
                 own_example = MergeExample(own_face.id, person.id, person.name, own_face.thumbnail)
                 other_example = MergeExample(
                     other_face.id, candidate_id, name, other_face.thumbnail
                 )
-                best = (
+                suggestion = (
                     MergeSuggestion(own_example, other_example)
                     if name and not person.name
                     else MergeSuggestion(other_example, own_example)
                 )
-            return best
+                ranked[candidate_id] = (score, suggestion)
+                if len(ranked) > limit:
+                    worst = min(ranked, key=lambda candidate: (ranked[candidate][0], -candidate))
+                    del ranked[worst]
+                if len(ranked) == limit:
+                    minimum_score = min(score for score, _ in ranked.values())
+            if cancel.is_set() or not ranked:
+                return []
+            suggestions = [pair for _, pair in sorted(ranked.values(), key=lambda item: -item[0])]
+            face_ids = {
+                example.face_id for pair in suggestions for example in (pair.source, pair.target)
+            }
+            dates = {
+                face_id: capture
+                for face_id, capture in session.execute(
+                    select(Face.id, Photo.capture).join(Photo).where(Face.id.in_(face_ids))
+                )
+            }
+            return [
+                MergeSuggestion(
+                    replace(pair.source, capture=dates.get(pair.source.face_id, "")),
+                    replace(pair.target, capture=dates.get(pair.target.face_id, "")),
+                )
+                for pair in suggestions
+            ]
 
     @staticmethod
     def _merge_review_rows(
@@ -560,54 +625,102 @@ class FaceService:
         """Apply a reviewed merge or save reciprocal negative matches and the reviewed anchors."""
         with self.store.session.begin() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            groups = []
-            faces = []
-            for example in (suggestion.source, suggestion.target):
-                person = session.get(Person, example.person_id)
-                face = session.scalar(
-                    select(Face)
-                    .join(Photo, Photo.id == Face.photo_id)
-                    .where(*visible_faces(), Face.id == example.face_id, Face.ignored.is_(False))
-                )
-                if (
-                    person is None
-                    or person.hidden
-                    or person.merged_into is not None
-                    or person.name != example.name
-                    or face is None
-                    or face.person_id != person.id
-                ):
-                    raise ValueError("These groups changed. Review a new suggestion.")
-                groups.append(person)
-                faces.append(face)
+            groups, faces = self._reviewed_pair(session, suggestion)
             source, target = groups
-            if (
-                source.id == target.id
-                or faces[0].model_id != faces[1].model_id
-                or target.id in self._merge_conflicts(session, source.id)
-            ):
+            if target.id in self._merge_conflicts(session, source.id):
                 raise ValueError("These groups changed. Review a new suggestion.")
             if merge:
                 self._merge_people(session, source, target)
-                return
-            for face in faces:
-                face.locked = True
-            for own, other in ((source, target), (target, source)):
-                members = (
-                    select(Face.id, literal(other.id))
-                    .join(Photo, Photo.id == Face.photo_id)
-                    .where(
-                        *visible_faces(),
-                        Face.person_id == own.id,
-                        Face.ignored.is_(False),
-                        Face.model_id == faces[0].model_id,
+            else:
+                self._keep_separate(session, source, target, faces)
+
+    def decide_merge_batch(
+        self, person_id: int, decisions: list[tuple[MergeSuggestion, bool]]
+    ) -> int:
+        """Apply an entire reviewed batch atomically and return the surviving group ID."""
+        if not decisions:
+            return person_id
+        destination_id = batch_merge_destination(
+            person_id, (suggestion for suggestion, merge in decisions if merge)
+        )
+        with self.store.session.begin() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            blocked = self._merge_conflicts(session, person_id)
+            reviewed: dict[int, tuple[bool, list[Face]]] = {}
+            groups: dict[int, Person] = {}
+            for suggestion, merge in decisions:
+                other_id = suggestion.other(person_id).person_id
+                if other_id in blocked or other_id in reviewed:
+                    raise ValueError("These groups changed. Review a new batch.")
+                pair, faces = self._reviewed_pair(session, suggestion)
+                groups.update((group.id, group) for group in pair)
+                reviewed[other_id] = (merge, faces)
+            destination = groups[destination_id]
+            sources = {candidate_id for candidate_id, (merge, _) in reviewed.items() if merge}
+            sources.add(person_id)
+            sources.discard(destination_id)
+            for source_id in sorted(sources):
+                if source_id in self._merge_conflicts(session, destination_id):
+                    raise ValueError(
+                        "Selected groups share a photo or have a prior Keep separate decision."
                     )
+                self._merge_people(session, groups[source_id], destination)
+                session.flush()
+            for other_id, (merge, faces) in reviewed.items():
+                if not merge:
+                    self._keep_separate(session, destination, groups[other_id], faces)
+        return destination_id
+
+    @staticmethod
+    def _reviewed_pair(
+        session: Session, suggestion: MergeSuggestion
+    ) -> tuple[list[Person], list[Face]]:
+        """Revalidate that both snapshots still refer to compatible and visible face assignments."""
+        groups = []
+        faces = []
+        for example in (suggestion.source, suggestion.target):
+            person = session.get(Person, example.person_id)
+            face = session.scalar(
+                select(Face)
+                .join(Photo, Photo.id == Face.photo_id)
+                .where(*visible_faces(), Face.id == example.face_id, Face.ignored.is_(False))
+            )
+            if (
+                person is None
+                or person.hidden
+                or person.merged_into is not None
+                or person.name != example.name
+                or face is None
+                or face.person_id != person.id
+            ):
+                raise ValueError("These groups changed. Review a new suggestion.")
+            groups.append(person)
+            faces.append(face)
+        if groups[0].id == groups[1].id or faces[0].model_id != faces[1].model_id:
+            raise ValueError("These groups changed. Review a new suggestion.")
+        return groups, faces
+
+    @staticmethod
+    def _keep_separate(session: Session, left: Person, right: Person, faces: list[Face]) -> None:
+        """Lock the reviewed crops and retain reciprocal negatives in their model space."""
+        for face in faces:
+            face.locked = True
+        for own, other in ((left, right), (right, left)):
+            members = (
+                select(Face.id, literal(other.id))
+                .join(Photo, Photo.id == Face.photo_id)
+                .where(
+                    *visible_faces(),
+                    Face.person_id == own.id,
+                    Face.ignored.is_(False),
+                    Face.model_id == faces[0].model_id,
                 )
-                session.execute(
-                    insert(FaceRejection)
-                    .from_select(["face_id", "person_id"], members)
-                    .on_conflict_do_nothing()
-                )
+            )
+            session.execute(
+                insert(FaceRejection)
+                .from_select(["face_id", "person_id"], members)
+                .on_conflict_do_nothing()
+            )
 
     def index(
         self,

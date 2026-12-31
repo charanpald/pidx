@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from focal.ai.whisper_setup import WhisperSetup, setup_download_size
 from focal.core.jobs import CancellationToken, Job
+from focal.core.media_tools import installed_whisper_model
 from focal.services.transcripts import TranscriptLine, TranscriptService, transcript_time
 
 PAGE_SIZE = 100
@@ -48,6 +50,8 @@ class TranscriptDialog(QDialog):
         self.service, self.settings, self.submit = service, settings, submit
         self.photo_id = photo_id
         self.jobs: set[Job] = set()
+        self.setup = WhisperSetup()
+        self.setup_job: Job | None = None
         self.transcription: Job | None = None
         self.search_job: Job | None = None
         self.closed = False
@@ -65,6 +69,16 @@ class TranscriptDialog(QDialog):
         search_button.clicked.connect(self.search)
         header.addWidget(self.search_field, 1)
         header.addWidget(search_button)
+        self.setup_button = QPushButton("Download Whisper setup")
+        self.setup_button.clicked.connect(self.download_setup)
+        download_size = setup_download_size()
+        self.setup_button.setEnabled(download_size is not None)
+        self.setup_button.setToolTip(
+            f"Download Whisper Base, whisper-cli, FFmpeg, and ffprobe ({download_size / 1024**2:.0f} MiB)."
+            if download_size is not None
+            else "Automatic setup requires desktop Linux x86-64 or ARM64. Local tools and model files can be used manually."
+        )
+        header.addWidget(self.setup_button)
         layout.addLayout(header)
 
         self.results = QListWidget()
@@ -165,7 +179,7 @@ class TranscriptDialog(QDialog):
             self.select_line(self.results.currentRow())
             self.previous.setEnabled(offset > 0)
             self.next.setEnabled(len(lines) > PAGE_SIZE)
-            if self.transcription is None:
+            if self.transcription is None and self.setup_job is None:
                 self.status.setText(
                     ""
                     if lines
@@ -215,12 +229,62 @@ class TranscriptDialog(QDialog):
             self.status.setText(f"Whisper model selected: {Path(filename).name}")
         return filename
 
+    def download_setup(self) -> None:
+        """Install the complete local Whisper setup only from the explicit button."""
+        if (
+            self.transcription is not None
+            or self.setup_job is not None
+            or setup_download_size() is None
+        ):
+            return
+        job = Job(self.setup.install)
+        self.setup_job = job
+        self.setup_button.setEnabled(False)
+        self.transcribe_button.setEnabled(False)
+        self.model_button.setEnabled(False)
+        self.cancel_transcription.setText("Cancel download")
+        self.cancel_transcription.setEnabled(True)
+        self.cancel_transcription.show()
+        self.status.setText("Preparing Whisper setup…")
+
+        def ready(model: Path | None) -> None:
+            """Report readiness while letting the user choose when to transcribe."""
+            if not self.closed and model is not None:
+                self.status.setText(
+                    "Whisper setup is ready. Open a video and choose Transcribe with Whisper."
+                )
+
+        def failed(traceback: str) -> None:
+            """Report a failed setup without replacing a user's existing tools."""
+            if not self.closed:
+                self.status.setText(traceback.strip().splitlines()[-1])
+
+        def finished() -> None:
+            """Restore manual and automatic choices when installation is finished."""
+            self.setup_job = None
+            if not self.closed:
+                if job.cancel.is_set():
+                    self.status.setText("Whisper setup cancelled.")
+                self.setup_button.setEnabled(True)
+                self.transcribe_button.setEnabled(True)
+                self.model_button.setEnabled(True)
+                self.cancel_transcription.hide()
+
+        job.signals.progress.connect(self.status.setText)
+        job.signals.result.connect(ready)
+        job.signals.finished.connect(finished)
+        self.run(job, failed)
+
     def transcribe(self) -> None:
         """Explicitly start local transcription for the selected video."""
         photo_id = self.photo_id
-        if photo_id is None or self.transcription is not None:
+        if photo_id is None or self.transcription is not None or self.setup_job is not None:
             return
-        model = str(self.settings.value("whisper_model", "", type=str) or "") or self.choose_model()
+        manual = str(self.settings.value("whisper_model", "", type=str) or "")
+        model = Path(manual) if manual and Path(manual).is_file() else installed_whisper_model()
+        if model is None:
+            selected = self.choose_model()
+            model = Path(selected) if selected else None
         if not model:
             return
         job = Job(
@@ -229,8 +293,10 @@ class TranscriptDialog(QDialog):
             )
         )
         self.transcription = job
+        self.setup_button.setEnabled(False)
         self.transcribe_button.setEnabled(False)
         self.model_button.setEnabled(False)
+        self.cancel_transcription.setText("Cancel transcription")
         self.cancel_transcription.setEnabled(True)
         self.cancel_transcription.show()
         self.status.setText("Preparing transcription…")
@@ -256,6 +322,7 @@ class TranscriptDialog(QDialog):
             if not self.closed:
                 if job.cancel.is_set():
                     self.status.setText("Transcription cancelled.")
+                self.setup_button.setEnabled(setup_download_size() is not None)
                 self.transcribe_button.setEnabled(True)
                 self.model_button.setEnabled(True)
                 self.cancel_transcription.hide()
@@ -295,11 +362,16 @@ class TranscriptDialog(QDialog):
         self.run(job, failed)
 
     def cancel_job(self) -> None:
-        """Stop the active decoder or Whisper job while keeping saved lines available."""
-        if self.transcription is not None:
-            self.transcription.cancel.set()
+        """Stop the active setup or transcription while keeping completed work available."""
+        job = self.setup_job or self.transcription
+        if job is not None:
+            job.cancel.set()
             self.cancel_transcription.setEnabled(False)
-            self.status.setText("Cancelling transcription…")
+            self.status.setText(
+                "Cancelling download…"
+                if self.setup_job is not None
+                else "Cancelling transcription…"
+            )
 
     def cancel_jobs(self, _result: int) -> None:
         """Stop active work and suppress late results when leaving the dialog."""

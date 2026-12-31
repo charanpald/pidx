@@ -14,7 +14,7 @@ files stay where they are, untouched.
 - [Search and suggested tags](SEARCH.md)
 - [Face recognition and People](FACES.md)
 
-![The pidx library with a navigation sidebar and a grid of sample photos.](screenshots/library.png)
+![The pidx library in the optional sidebar layout, with a grid of sample photos.](screenshots/library.png)
 
 ## Install and open pidx
 
@@ -38,6 +38,9 @@ and TIFF are supported. RAW decoding is unavailable.
 
 ## Add and browse photos
 
+Use the **Library section** dropdown above the gallery to switch between views. **View → Show
+sidebar** or **F9** switches between the compact dropdown and the full list. pidx remembers the layout.
+
 1. Choose **File → Add folder…** or drop a directory into the window. Photos appear as
    pidx indexes them in the background.
 2. Double-click a photo or press **Enter** to open it in the main window. Use the arrow
@@ -52,21 +55,34 @@ cancel indexing, completed entries remain available.
 
 ## Play videos
 
-Install `ffmpeg` and `ffprobe` from your distribution and make them available on
-`PATH`. Add or rescan folders to index MP4, MOV, M4V, MKV, WebM, AVI, and MPEG clips.
+Use **Videos → Search transcripts… → Download Whisper setup** to install private copies of
+FFmpeg and ffprobe, or make your distribution's `ffmpeg` and `ffprobe` available on `PATH`.
+Add or rescan folders to index MP4, MOV, M4V, MKV, WebM, AVI, and MPEG clips.
 Videos appear in the library and in **Videos**, with a play badge on their thumbnails.
-Open a video and use the **Play/Pause** and **Mute/Unmute** icons or the seek bar. Playback depends
-on the codecs available to Qt Multimedia. Face and semantic indexing process still images.
+Click a video thumbnail to open it and start playback. Ctrl-click or Shift-click selects videos for
+group actions. Use the **Play/Pause** and **Mute/Unmute** icons or the seek bar in the player.
+The **Volume** slider next to mute remembers your level for future videos.
+Playback depends on the codecs available to Qt Multimedia. Video sound uses the system's default
+audio output and follows changes to that device. Face and semantic indexing process still images.
 
 ### Search spoken words
 
-Install [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and place `whisper-cli` on `PATH`
-along with `ffmpeg`. Obtain a local multilingual Whisper `.bin` model for whisper.cpp, such as
-`ggml-base.bin`. pidx uses only the model file you select.
+Select **Download Whisper setup** in the transcript or transcript search dialog. On desktop Linux
+x86-64 and ARM64, it downloads the multilingual Whisper Base model, the Whisper command and its
+libraries, and FFmpeg and ffprobe. pidx verifies their sizes and checksums before activating the
+setup. Files and upstream license notices stay in pidx's private data directory. The download is
+about 205 MiB on x86-64 and 192 MiB on ARM64.
+The [offline Flatpak package](../packaging/README.md#flatpak-recipe--not-yet-runtime-validated)
+requires network access to be granted for downloads.
+
+You can also install [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and `ffmpeg` on `PATH`
+and choose your own local model under **Whisper model…**. This also works with manually provisioned
+files on systems where automatic setup is unavailable, subject to the desktop sandbox's file access.
 
 Right-click a clip in **Videos** or in the player, choose **Transcript…**, then choose
-**Transcribe with Whisper**. The first run asks for a local model. The transcript shows timestamps
-and includes **Copy transcript** for the full text. **Videos → Search transcripts…** searches across
+**Transcribe with Whisper**. If there is no downloaded or manually selected model, pidx asks for a
+local model file. The transcript shows timestamps and includes **Copy transcript** for the full text.
+**Videos → Search transcripts…** searches across
 saved transcripts. Select a line and choose **Open at timestamp** to hear it in the original clip.
 Search matches literal text within each line, ignoring case. Automatic transcripts can contain errors.
 

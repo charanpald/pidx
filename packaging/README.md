@@ -125,6 +125,7 @@ flatpak-builder --user --install --force-clean build/flatpak packaging/flatpak/i
 flatpak run io.github.pidx.img
 ```
 
+The PulseAudio socket provides video sound through PulseAudio or PipeWire's PulseAudio service.
 No network permission or broad home-directory access is granted. Pictures is read-only; additional
 photo/model locations require explicit user filesystem grants, for example a read-only override for
 an absolute directory. User-initiated model downloading also requires an explicit network override;
