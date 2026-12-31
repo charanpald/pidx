@@ -143,13 +143,7 @@ class SemanticService:
                 if before.st_size != photo.size or before.st_mtime_ns != photo.mtime_ns:
                     raise OSError("Photo changed; rescan folders before semantic indexing")
                 if not cached:
-                    with Image.open(photo.path) as source:
-                        source.draft("RGB", (2400, 2400))
-                        image = ImageOps.exif_transpose(source).convert("RGB")
-                        image.thumbnail((2400, 2400))
-                        with self.inference_lock:
-                            check_cancel(cancel)
-                            vector = normalize(provider.encode_image(image))
+                    vector = self._encode_photo(provider, photo, cancel)
                     new_path = self.assets / (uuid.uuid4().hex + ".json")
                     data = json.dumps(vector).encode()
                     new_path.write_bytes(data)
@@ -314,6 +308,78 @@ class SemanticService:
             candidates = self._saved_candidates(provider.model_id, vector, limit, cancel, allowed)
             return [hit for hit, _ in candidates]
         return index.search(vector, limit, cancel, allowed)
+
+    def rerank(
+        self,
+        provider: EmbeddingProvider,
+        query: str,
+        filters: SearchFilters,
+        shortlist: tuple[int, ...],
+        cancel: threading.Event,
+        progress: Callable[[str], None],
+    ) -> list[SearchHit]:
+        """Recheck a bounded shortlist with a paired model, leaving indexes and tags untouched."""
+        if not shortlist:
+            return []
+        with self.inference_lock:
+            check_cancel(cancel)
+            encoded = provider.encode_text([query])
+        if len(encoded) != 1:
+            raise ValueError("Text encoder returned the wrong number of query embeddings")
+        query_vector = normalize(encoded[0])
+        photos = self.store.page(limit=len(shortlist), filters=filters, ranked_ids=shortlist)
+        hits = []
+        for checked, photo in enumerate(photos, 1):
+            check_cancel(cancel)
+            if photo.is_video:
+                continue
+            progress(f"Refining search results · {checked} of {len(photos)}")
+            try:
+                path = Path(photo.path)
+                before = path.stat()
+                if (before.st_size, before.st_mtime_ns) != (photo.size, photo.mtime_ns):
+                    continue
+                with self.store.session() as session:
+                    saved = session.get(ImageEmbedding, (photo.id, provider.model_id))
+                vector = None
+                if saved is not None and saved.source_checksum == photo.checksum:
+                    try:
+                        vector = _read_verified(saved.path, saved.digest, cancel)
+                    except (OSError, ValueError, TypeError):
+                        pass
+                if vector is None or len(vector) != len(query_vector):
+                    vector = self._encode_photo(provider, photo, cancel)
+                if len(vector) != len(query_vector):
+                    raise ValueError("Text and image encoders have incompatible dimensions")
+                after = path.stat()
+                if (after.st_size, after.st_mtime_ns) == (photo.size, photo.mtime_ns):
+                    hits.append(SearchHit(photo.id, cosine(query_vector, vector)))
+            except OSError:
+                continue
+        check_cancel(cancel)
+        current = {
+            photo.id: photo.checksum
+            for photo in self.store.page(
+                limit=len(shortlist), filters=filters, ranked_ids=shortlist
+            )
+        }
+        checksums = {photo.id: photo.checksum for photo in photos}
+        return sorted(
+            (hit for hit in hits if current.get(hit.photo_id) == checksums[hit.photo_id]),
+            key=lambda hit: -hit.score,
+        )
+
+    def _encode_photo(
+        self, provider: EmbeddingProvider, photo: Photo, cancel: threading.Event
+    ) -> tuple[float, ...]:
+        """Decode an oriented working image and encode it under the shared inference lock."""
+        with Image.open(photo.path) as source:
+            source.draft("RGB", (2400, 2400))
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((2400, 2400))
+            with self.inference_lock:
+                check_cancel(cancel)
+                return normalize(provider.encode_image(image))
 
     def _saved_candidates(
         self,

@@ -64,6 +64,11 @@ decisions. Returning to a prior preset can reuse its cached image embeddings. Th
 loaded once and reused in a single worker. No inference runs
 on the GUI thread.
 
+After a concept search with a smaller model, choose **Refine results** to rerank the first 50 hits
+with ViT-L/14. Results outside the shortlist keep their original order. Refinement uses the same
+metadata filters and the second model's own paired encoders. If ViT-L/14 is missing, pidx asks before
+downloading it. Your primary model, saved index, and tags remain available during future searches.
+
 ## Combine concepts and structured filters
 
 Open **Structured filters** beneath the concept field. Filters are applied separately from similarity:

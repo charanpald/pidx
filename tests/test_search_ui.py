@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QInputDialog, QMenu
 from pytestqt.qtbot import QtBot
@@ -19,13 +20,105 @@ from focal.ai.embeddings import (
     load_semantic_config,
     save_semantic_config,
 )
+from focal.ai.model_catalog import CLIP_VIT_L14, CheckpointManager
 from focal.ai.semantic_search import SemanticService
 from focal.core.scanner import scan
+from focal.core.search import SearchFilters
 from focal.database.store import Photo, Store
 from focal.services.tags import TagService
+from focal.ui import search_view
 from focal.ui.explore_view import ExploreView
 from focal.ui.search_view import SearchView
 from focal.ui.tag_review import TagReview
+
+
+def test_refine_search_reranks_the_shortlist_without_changing_primary_model(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use separate paired embeddings for filtered hits and retain the fast search tail."""
+    # Arrange
+    root = tmp_path / "photos"
+    dataset(root)
+    store = Store(tmp_path / "db")
+    token = threading.Event()
+    scan(store, root, tmp_path / "cache", token)
+    ids = {photo.filename: photo.id for photo in store.page()}
+    for name in ("image-0.jpg", "image-2.jpg", "image-3.jpg"):
+        store.favorite(ids[name])
+    primary_path = tmp_path / "fast.safetensors"
+    primary_path.write_bytes(b"synthetic")
+    primary = SemanticConfig(
+        enabled=True,
+        checkpoint=str(primary_path),
+        license_accepted=True,
+        license_note="Synthetic",
+        auto_tags=False,
+    )
+    save_semantic_config(store, primary)
+    service = SemanticService(store)
+    service.index(FakeCLIP(), primary, token)
+    TagService(store).add(ids["image-0.jpg"], "Manual")
+    checkpoint = CheckpointManager(service.assets.parent / "models", CLIP_VIT_L14).path
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b"second synthetic model")
+
+    def inspect(manager: CheckpointManager, cancel: threading.Event) -> Path:
+        """Resolve the local synthetic checkpoint only."""
+        return manager.path
+
+    class DetailCLIP(FakeCLIP):
+        """Use an alternate vector space that ranks higher-red-channel photos first."""
+
+        model_id = "synthetic-detail"
+
+        def encode_image(self, image: Image.Image) -> tuple[float, ...]:
+            """Encode a synthetic photo in the two-dimensional secondary space."""
+            pixel = image.getpixel((0, 0))
+            assert isinstance(pixel, tuple)
+            self.images += 1
+            return (1.0, 0.0) if pixel[0] < 45 else (0.0, 1.0)
+
+        def encode_text(self, texts: list[str]) -> list[tuple[float, ...]]:
+            """Encode query text in the same secondary space."""
+            return [(0.0, 1.0) for _ in texts]
+
+    secondary = DetailCLIP()
+
+    def factory(config: SemanticConfig) -> FakeCLIP:
+        """Load the fake encoder associated with the selected architecture."""
+        return secondary if config.architecture == "ViT-L-14" else FakeCLIP()
+
+    monkeypatch.setattr(CheckpointManager, "inspect", inspect)
+    monkeypatch.setattr(search_view, "REFINEMENT_LIMIT", 2)
+    pool = QThreadPool()
+    view = SearchView(service, pool, provider_factory=factory)
+    qtbot.addWidget(view)
+    view.show()
+    qtbot.waitUntil(lambda: view.loaded_config and not view.jobs)
+    view.favorites.setChecked(True)
+    view.query.setText("beach")
+
+    # Act
+    view.execute_search()
+    qtbot.waitUntil(lambda: view.refine_button.isEnabled() and not view.jobs)
+    fast = view.model.ranked_ids
+    assert fast is not None and len(fast) == 3
+    view.refine_button.click()
+    qtbot.waitUntil(lambda: not view.jobs and "Refined 2 of 3" in view.status.text())
+    primary_after = load_semantic_config(store)
+    refinement_vectors = list(service.records(secondary.model_id))
+
+    # Assert
+    assert view.model.ranked_ids == (fast[1], fast[0], fast[2])
+    assert set(view.model.scores) == set(fast[:2])
+    assert secondary.images == 2 and not refinement_vectors
+    assert primary_after == primary
+    assert store.count(filters=SearchFilters(tags=("Manual",))) == 1
+
+    # Cleanup
+    view.shutdown()
+    pool.waitForDone()
+    view.close()
 
 
 @pytest.mark.parametrize("device", ["CPU", "CUDA"])

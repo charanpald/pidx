@@ -34,7 +34,12 @@ from focal.ai.embeddings import (
     save_semantic_config,
 )
 from focal.ai.explore import ExploreResult
-from focal.ai.model_catalog import CLIP_CHECKPOINTS, CheckpointManager
+from focal.ai.model_catalog import (
+    CLIP_CHECKPOINTS,
+    CLIP_VIT_L14,
+    CheckpointManager,
+    DownloadProgress,
+)
 from focal.ai.semantic_search import SemanticService
 from focal.ai.vector_index import SearchHit, check_cancel
 from focal.core.job_journal import JobJournal
@@ -42,6 +47,8 @@ from focal.core.jobs import Job
 from focal.core.search import SearchFilters
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
 from focal.ui.semantic_settings import SemanticSettings
+
+REFINEMENT_LIMIT = 50
 
 
 class SearchView(QWidget):
@@ -73,6 +80,7 @@ class SearchView(QWidget):
         self.live_query: tuple[str, SearchFilters, int, SemanticConfig] | None = None
         self.live_dirty = False
         self.search_job: Job | None = None
+        self.refinement_query = ""
         self.jobs: set[Job] = set()
         self.running: Job | None = None
         self.index_job: Job | None = None
@@ -116,6 +124,10 @@ class SearchView(QWidget):
         self.search_button.setProperty("active", True)
         self.search_button.clicked.connect(self.execute_search)
         query_row.addWidget(self.search_button)
+        self.refine_button = QPushButton("Refine results")
+        self.refine_button.setToolTip("Rerank up to 50 current results with local ViT-L/14")
+        self.refine_button.clicked.connect(self.refine_results)
+        query_row.addWidget(self.refine_button)
         self.limit = QSpinBox()
         self.limit.setRange(1, 1000)
         self.limit.setValue(200)
@@ -254,6 +266,12 @@ class SearchView(QWidget):
             and self.search_job is None
             and (not busy or self.index_job is not None)
         )
+        self.refine_button.setEnabled(
+            ready
+            and not busy
+            and bool(self.refinement_query)
+            and self.config.architecture != "ViT-L-14"
+        )
         self.cancel_button.setEnabled(self.running is not None or self.search_job is not None)
         index_status = self.index_failure
         if self.missing:
@@ -304,6 +322,7 @@ class SearchView(QWidget):
         def ready(_: object) -> None:
             """Apply a completed worker result only to the current view generation."""
             self.config = config
+            self.refinement_query = ""
             self.index_failure = ""
             self.provider_result = None
             self.provider_key = ()
@@ -508,6 +527,7 @@ class SearchView(QWidget):
             return
 
         self.live_timer.stop()
+        self.refinement_query = ""
         self.live_dirty = False
         self.live_query = (query, filters, limit, config) if query and self.index_job else None
         self.status.setText("Searching locally…")
@@ -557,6 +577,7 @@ class SearchView(QWidget):
             if result is None or job.cancel.is_set() or self.closing:
                 return
             hits, reason = result
+            self.refinement_query = query if hits else ""
             ids = tuple(hit.photo_id for hit in hits)
             scores = {hit.photo_id: hit.score for hit in hits} if query else {}
             if (
@@ -585,6 +606,111 @@ class SearchView(QWidget):
         job.signals.result.connect(ready)
         self.search_job = job
         self.track(job, live=live)
+
+    def refine_results(self) -> None:
+        """Rerank the fast shortlist with a verified local ViT-L/14 checkpoint."""
+        query, filters, ids = self.refinement_query, self.model.filters, self.model.ranked_ids
+        if (
+            not query
+            or filters is None
+            or not ids
+            or self.jobs
+            or self.closing
+            or self.config.architecture == "ViT-L-14"
+        ):
+            return
+        manager = CheckpointManager(self.service.assets.parent / "models", CLIP_VIT_L14)
+        allow_download = False
+        if not manager.path.is_file():
+            allow_download = (
+                QMessageBox.question(
+                    self,
+                    "Download search refinement model?",
+                    f"Download ViT-L/14 ({CLIP_VIT_L14.size / 1024**2:.0f} MiB) for local refinement?\n\n"
+                    f"The model card declares MIT. Review its license and usage limitations: {CLIP_VIT_L14.license_url}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                == QMessageBox.StandardButton.Yes
+            )
+            if not allow_download:
+                return
+        config = self.config
+        self.status.setText("Preparing local search refinement…")
+
+        def execute(
+            cancel: threading.Event, progress: Callable[[str], None]
+        ) -> tuple[list[SearchHit], str] | None:
+            """Load the secondary model and score only the bounded, filtered shortlist."""
+
+            def report(update: DownloadProgress) -> None:
+                """Report installation progress without blocking the UI."""
+                progress(
+                    f"ViT-L/14 · {update.stage}"
+                    + (f" ({update.received / update.total:.0%})" if update.total else "")
+                )
+
+            try:
+                checkpoint = (
+                    manager.install(cancel, report, license_accepted=True)
+                    if allow_download
+                    else manager.inspect(cancel)
+                )
+                if checkpoint is None:
+                    raise ValueError(
+                        "Repair the ViT-L/14 model in Search & tag settings before refining results."
+                    )
+                secondary = replace(
+                    config,
+                    architecture=CLIP_VIT_L14.architecture,
+                    checkpoint=str(checkpoint),
+                    license_accepted=True,
+                    license_note=f"MIT; {CLIP_VIT_L14.license_url}",
+                )
+                with self.service.inference_lock:
+                    check_cancel(cancel)
+                    self.provider_result = None
+                    self.provider_key = ()
+                    provider, reason = self.get_provider(secondary, cancel)
+                return (
+                    self.service.rerank(
+                        provider, query, filters, ids[:REFINEMENT_LIMIT], cancel, progress
+                    ),
+                    reason,
+                )
+            except CancelledError:
+                return None
+
+        job = Job(execute)
+
+        def ready(result: tuple[list[SearchHit], str] | None) -> None:
+            """Keep unrefined hits accessible and publish only secondary scores for reranked hits."""
+            if result is None or job.cancel.is_set() or self.closing:
+                return
+            hits, reason = result
+            self.refinement_query = ""
+            if hits:
+                scores = {hit.photo_id: hit.score for hit in hits}
+                self.model.ranked_ids = (
+                    *scores,
+                    *(photo_id for photo_id in ids if photo_id not in scores),
+                )
+                self.model.scores = scores
+                self.model.refresh()
+                status = f"Refined {len(hits)} of {len(ids)} results with ViT-L/14. Remaining results keep their original order."
+            else:
+                status = "No results could be refined. The original ranking is still available."
+            self.status.setText(status + (f" Used CPU. {reason}" if reason else ""))
+
+        def show_progress(message: str) -> None:
+            """Keep refinement progress visible while its worker remains active."""
+            if not job.cancel.is_set() and not self.closing:
+                self.status.setText(message)
+
+        job.signals.progress.connect(show_progress)
+        job.signals.result.connect(ready)
+        self.search_job = job
+        self.track(job)
 
     def cancel(self, resume: bool = False) -> None:
         """Request cancellation after the current non-interruptible operation."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from time import monotonic
 
 from PySide6 import QtWidgets
@@ -52,7 +53,7 @@ from PySide6.QtWidgets import (
 )
 
 from focal.ai.faces import FaceCard, FaceService, MergeSuggestion, PersonCard, PersonNameMatch
-from focal.ai.model_catalog import ModelManager
+from focal.ai.model_catalog import CATALOG, LICENSE_NOTICE, MODEL_GUIDE, ModelManager
 from focal.ai.models import (
     FaceConfig,
     FaceProvider,
@@ -274,10 +275,16 @@ class PeopleView(QWidget):
         self.merge_review_button.setToolTip("Look for another group matching the selected person")
         self.merge_review_button.clicked.connect(self.review_possible_merges)
         self.batch_review_button = QPushButton("Batch People review…")
-        self.batch_review_button.clicked.connect(self.review_people_batch)
+        self.batch_review_button.clicked.connect(lambda: self.review_people_batch())
+        self.refine_review_button = QPushButton("Refine possible matches…")
+        self.refine_review_button.setToolTip(
+            "Recheck possible matches with a second local face model"
+        )
+        self.refine_review_button.clicked.connect(lambda: self.review_people_batch(refine=True))
         review_actions = QHBoxLayout()
         review_actions.addWidget(self.merge_review_button)
         review_actions.addWidget(self.batch_review_button)
+        review_actions.addWidget(self.refine_review_button)
         review_actions.addStretch(1)
         gallery_layout.addLayout(review_actions)
         paging = QHBoxLayout()
@@ -577,7 +584,11 @@ class PeopleView(QWidget):
         self.people.setDragEnabled(idle)
         self.name_conflict.merge_button.setEnabled(idle)
         can_review_merges = self.selected is not None and not self.selected.hidden
-        for button in (self.merge_review_button, self.batch_review_button):
+        for button in (
+            self.merge_review_button,
+            self.batch_review_button,
+            self.refine_review_button,
+        ):
             button.setVisible(can_review_merges)
             button.setEnabled(idle and can_review_merges and self.merge_review_dialog is None)
         can_edit_faces = bool(self.faces.selectedItems()) and idle
@@ -1021,8 +1032,8 @@ class PeopleView(QWidget):
             self.merge_review_job.cancel.set()
         self.update_actions()
 
-    def review_people_batch(self) -> None:
-        """Review pages of candidates for the selected group on the serialized face worker."""
+    def review_people_batch(self, *, refine: bool = False) -> None:
+        """Review batches of candidates, optionally checked by an alternate local model."""
         person = self.selected
         if (
             person is None
@@ -1033,6 +1044,26 @@ class PeopleView(QWidget):
         ):
             return
         person_id, threshold = person.id, self.config.similarity
+        config = self.config
+        preset_id = "antelopev2" if config.preset == "buffalo_l" else "buffalo_l"
+        preset = CATALOG[preset_id]
+        manager = ModelManager(self.service.assets.parent / "models")
+        allow_download = False
+        if refine and not (manager.root / preset_id / "installation.json").is_file():
+            allow_download = (
+                QMessageBox.question(
+                    self,
+                    "Download face refinement model?",
+                    f"Download {preset.title} ({preset.size_label}) for refinement?\n\n"
+                    f"{LICENSE_NOTICE}\n\n{MODEL_GUIDE}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                == QMessageBox.StandardButton.Yes
+            )
+            if not allow_download:
+                return
+        refiner: FaceProvider | None = None
         excluded_ids: set[int] = set()
         dialog = BatchPeopleReviewDialog(self)
         self.merge_review_dialog = dialog
@@ -1053,9 +1084,55 @@ class PeopleView(QWidget):
                 cancel: threading.Event, progress: Callable[[str], None]
             ) -> tuple[list[BatchPreview], bool]:
                 """Rank the next page and decode only its private preview images."""
+                nonlocal refiner
                 suggestions = self.service.suggest_merges(
-                    anchor_id, threshold, cancel, limit=BATCH_SIZE + 1, excluded_person_ids=excluded
+                    anchor_id,
+                    threshold - 0.04 if refine else threshold,
+                    cancel,
+                    limit=24 if refine else BATCH_SIZE + 1,
+                    excluded_person_ids=excluded,
                 )
+                if refine and suggestions and not cancel.is_set():
+                    if refiner is None:
+                        progress(f"Preparing {preset.title}…")
+                        installed = (
+                            manager.install(
+                                preset_id,
+                                cancel,
+                                lambda update: progress(
+                                    f"{preset.title} · {update.stage}"
+                                    + (
+                                        f" ({update.received / update.total:.0%})"
+                                        if update.total
+                                        else ""
+                                    )
+                                ),
+                                license_accepted=True,
+                            )
+                            if allow_download
+                            else manager.inspect(preset_id, cancel)
+                        )
+                        if installed is None:
+                            raise ValueError(
+                                f"Repair {preset.title} in Face settings before refining matches."
+                            )
+                        if cancel.is_set():
+                            return [], False
+                        refiner = self.provider_factory(
+                            replace(
+                                config,
+                                enabled=True,
+                                preset=preset_id,
+                                detector=str(installed.detector),
+                                recognizer=str(installed.recognizer),
+                                license_accepted=True,
+                                license_note=LICENSE_NOTICE,
+                            )
+                        )
+                    progress(f"Checking possible matches with {preset.title}…")
+                    suggestions = self.service.refine_merge_suggestions(
+                        suggestions, refiner, threshold, cancel
+                    )
                 previews = []
                 for pair in suggestions[:BATCH_SIZE]:
                     if cancel.is_set():
@@ -1069,6 +1146,17 @@ class PeopleView(QWidget):
                 """Replace the visible rows only if this batch review remains open."""
                 if self.merge_review_dialog is dialog and not job.cancel.is_set():
                     dialog.show_batch(anchor_id, *result)
+                    if refine:
+                        dialog.note.setText(
+                            f"Checked with {preset.title}. Choose which groups to review."
+                            if result[0]
+                            else "No matches passed refinement in this shortlist."
+                        )
+
+            def update_progress(message: str) -> None:
+                """Display progress while the user can still cancel the lookup."""
+                if self.merge_review_dialog is dialog and not job.cancel.is_set():
+                    dialog.note.setText(message)
 
             def finished() -> None:
                 """Release this lookup without disturbing a subsequent one."""
@@ -1077,6 +1165,7 @@ class PeopleView(QWidget):
 
             job = Job(read)
             self.merge_review_job = job
+            job.signals.progress.connect(update_progress)
             job.signals.result.connect(ready)
             job.signals.finished.connect(finished)
             self.submit(job, mutation=True, on_error=failed)

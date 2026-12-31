@@ -79,6 +79,8 @@ group in one cancellable dialog with example crops side by side. Merge review re
 from two photos in each group and samples across capture dates to find splits when appearances change.
 Batch People review shows up to twelve dated comparisons at once and applies the selected merge and
 keep-separate decisions in one transaction. Keeping groups separate saves negative matches for regrouping.
+Optional face refinement rechecks two independent photo pairs for shortlisted groups with an alternate
+local model, then presents the results for batch review.
 
 ## Phase 3 — semantic search: implemented
 
@@ -89,6 +91,7 @@ keep-separate decisions in one transaction. Keeping groups separate saves negati
 - [x] Exact streaming fallback when FAISS is absent; at most one resident vector model space.
 - [x] Search view with natural-language concepts and independent SQL filters for named people, inclusive
   dates, GPS bounds, accepted/manual tags, favorites, camera make/model and album membership.
+- [x] Optional local ViT-L/14 reranking of the first 50 hits from a smaller model's concept search.
 - [x] Ranked paginated grid/viewer navigation, bounded result limit and explicit relevance-estimate labeling.
 - [x] Explore gallery filters likely text-heavy images and ranks indexed photos for estimated visual
   appeal and variety using paired OpenCLIP prompts and similarity reranking. Semantic indexing,

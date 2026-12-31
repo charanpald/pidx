@@ -28,7 +28,7 @@ from focal.ai.clustering import (
     normalize,
     read_embedding,
 )
-from focal.ai.models import CoverPose, CoverPoseProvider, FaceProvider
+from focal.ai.models import CoverPose, CoverPoseProvider, Detection, FaceBox, FaceProvider
 from focal.database.store import (
     Face,
     FaceRejection,
@@ -51,6 +51,17 @@ def visible_faces() -> tuple[ColumnElement[bool], ...]:
         Photo.missing.is_(False),
         Photo.trashed.is_(False),
     )
+
+
+def face_box_overlap(left: FaceBox, right: FaceBox) -> float:
+    """Return the intersection over union of two oriented face boxes."""
+    width = min(left[2], right[2]) - max(left[0], right[0])
+    height = min(left[3], right[3]) - max(left[1], right[1])
+    if width <= 0 or height <= 0:
+        return 0.0
+    intersection = width * height
+    area = (left[2] - left[0]) * (left[3] - left[1]) + (right[2] - right[0]) * (right[3] - right[1])
+    return intersection / (area - intersection)
 
 
 @contextmanager
@@ -122,6 +133,7 @@ class MergeSuggestion:
 
     source: MergeExample
     target: MergeExample
+    support: tuple[int, int] | None = None
 
     def other(self, person_id: int) -> MergeExample:
         """Return the candidate paired with the selected group."""
@@ -505,15 +517,17 @@ class FaceService:
                 evidence = self._merge_evidence(own_samples[model_id], samples, cutoff)
                 if evidence is None:
                     continue
-                score, own_face, other_face = evidence
+                score, own_face, other_face, own_second, other_second = evidence
                 own_example = MergeExample(own_face.id, person.id, person.name, own_face.thumbnail)
                 other_example = MergeExample(
                     other_face.id, candidate_id, name, other_face.thumbnail
                 )
                 suggestion = (
-                    MergeSuggestion(own_example, other_example)
+                    MergeSuggestion(own_example, other_example, (own_second.id, other_second.id))
                     if name and not person.name
-                    else MergeSuggestion(other_example, own_example)
+                    else MergeSuggestion(
+                        other_example, own_example, (other_second.id, own_second.id)
+                    )
                 )
                 ranked[candidate_id] = (score, suggestion)
                 if len(ranked) > limit:
@@ -537,6 +551,7 @@ class FaceService:
                 MergeSuggestion(
                     replace(pair.source, capture=dates.get(pair.source.face_id, "")),
                     replace(pair.target, capture=dates.get(pair.target.face_id, "")),
+                    pair.support,
                 )
                 for pair in suggestions
             ]
@@ -586,8 +601,8 @@ class FaceService:
         own_samples: list[tuple[Face, tuple[float, ...]]],
         other_samples: list[tuple[Face, tuple[float, ...]]],
         minimum_score: float,
-    ) -> tuple[float, Face, Face] | None:
-        """Rank independent pairs by their weaker score and return the stronger pair's crops."""
+    ) -> tuple[float, Face, Face, Face, Face] | None:
+        """Rank independent pairs by their weaker score and return both supporting pairs."""
         matches = [
             (score, left, right)
             for left, left_vector in own_samples
@@ -601,8 +616,90 @@ class FaceService:
                     left.photo_id != stronger_left.photo_id
                     and right.photo_id != stronger_right.photo_id
                 ):
-                    return weaker_score, stronger_left, stronger_right
+                    return weaker_score, stronger_left, stronger_right, left, right
         return None
+
+    def refine_merge_suggestions(
+        self,
+        suggestions: list[MergeSuggestion],
+        provider: FaceProvider,
+        threshold: float,
+        cancel: threading.Event,
+    ) -> list[MergeSuggestion]:
+        """Recheck both independent pairs in one alternate model without updating the catalog."""
+        face_ids = {
+            face_id
+            for pair in suggestions
+            if pair.support is not None
+            for face_id in (pair.source.face_id, pair.target.face_id, *pair.support)
+        }
+        if not face_ids or cancel.is_set():
+            return []
+        with self.store.session() as session:
+            rows = session.execute(
+                select(Face, Photo)
+                .join(Photo)
+                .where(*visible_faces(), Face.id.in_(face_ids), Face.ignored.is_(False))
+            )
+            examples = {face.id: (face, photo) for face, photo in rows}
+            photo_ids = {photo.id for _, photo in examples.values()}
+            visible = session.scalars(
+                select(Face).join(Photo).where(*visible_faces(), Face.photo_id.in_(photo_ids))
+            )
+            boxes: dict[tuple[int, str], list[FaceBox]] = {}
+            for face in visible:
+                boxes.setdefault((face.photo_id, face.model_id), []).append(
+                    (face.x1, face.y1, face.x2, face.y2)
+                )
+
+        detections: dict[int, list[Detection]] = {}
+        vectors: dict[int, tuple[float, ...]] = {}
+        for face, photo in examples.values():
+            if cancel.is_set():
+                return []
+            if photo.id not in detections:
+                try:
+                    with face_image(photo) as image:
+                        detections[photo.id] = provider.detect(image)
+                except OSError:
+                    detections[photo.id] = []
+            box = (face.x1, face.y1, face.x2, face.y2)
+            matches = [
+                detection
+                for detection in detections[photo.id]
+                if face_box_overlap(box, detection.box) >= 0.5
+            ]
+            if (
+                len(matches) == 1
+                and sum(
+                    face_box_overlap(stored, matches[0].box) >= 0.5
+                    for stored in boxes.get((photo.id, face.model_id), ())
+                )
+                == 1
+            ):
+                try:
+                    vectors[face.id] = normalize(matches[0].embedding)
+                except ValueError:
+                    continue
+
+        ranked: list[tuple[float, MergeSuggestion]] = []
+        for pair in suggestions:
+            if cancel.is_set():
+                return []
+            if pair.support is None:
+                continue
+            left, right = pair.support
+            sources, targets = (pair.source.face_id, left), (pair.target.face_id, right)
+            if any(face_id not in vectors for face_id in (*sources, *targets)):
+                continue
+            evidence = self._merge_evidence(
+                [(examples[face_id][0], vectors[face_id]) for face_id in sources],
+                [(examples[face_id][0], vectors[face_id]) for face_id in targets],
+                threshold,
+            )
+            if evidence is not None:
+                ranked.append((evidence[0], pair))
+        return [pair for _, pair in sorted(ranked, key=lambda item: -item[0])]
 
     @staticmethod
     def _merge_samples(faces: Iterable[Face]) -> list[tuple[Face, tuple[float, ...]]]:
@@ -698,6 +795,26 @@ class FaceService:
             faces.append(face)
         if groups[0].id == groups[1].id or faces[0].model_id != faces[1].model_id:
             raise ValueError("These groups changed. Review a new suggestion.")
+        if suggestion.support is not None:
+            supporting = {
+                face.id: face
+                for face in session.scalars(
+                    select(Face)
+                    .join(Photo)
+                    .where(
+                        *visible_faces(), Face.id.in_(suggestion.support), Face.ignored.is_(False)
+                    )
+                )
+            }
+            for face, support_id in zip(faces, suggestion.support, strict=True):
+                support = supporting.get(support_id)
+                if (
+                    support is None
+                    or support.person_id != face.person_id
+                    or support.model_id != face.model_id
+                    or support.photo_id == face.photo_id
+                ):
+                    raise ValueError("These groups changed. Review a new suggestion.")
         return groups, faces
 
     @staticmethod

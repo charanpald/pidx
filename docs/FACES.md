@@ -141,6 +141,14 @@ If any chosen merge conflicts with a photo or prior decision, the batch stays op
 your choices. **Leave for later** preserves the group, and **Skip this batch** advances without saving
 the page. **Cancel** discards unapplied choices and keeps batches already saved.
 
+Choose **Refine possible matches…** to recheck up to 24 groups shortlisted by the active model.
+The second pass uses Buffalo L, or Antelope v2 if Buffalo L is the active preset. It reopens only
+the photos needed for two independent comparisons per group and checks that each face can be matched
+unambiguously in its original photo. The first pass and the second pass each use their own model's
+embeddings. You can review the second model's suggestions without changing the active preset or
+reindexing the library. If weights are missing, pidx asks before downloading the preset.
+Accuracy depends on the photos and model. This pass can only check groups found by the shortlist.
+
 Right-click a group for its face matches, photos, and group corrections. Choose **Hide person** to
 remove the group from People and person-photo filters. To reverse it, enable **Show ignored groups**
 in **Settings → People**, save, then right-click the hidden group and choose **Restore person**.

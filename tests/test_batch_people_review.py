@@ -4,6 +4,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 from pytestqt.qtbot import QtBot
@@ -12,7 +13,8 @@ from test_core import dataset
 from test_faces import FakeProvider
 
 from focal.ai.faces import FaceService
-from focal.ai.models import FaceConfig, save_config
+from focal.ai.model_catalog import InstalledModel, ModelManager
+from focal.ai.models import Detection, FaceConfig, load_config, save_config
 from focal.core.scanner import scan
 from focal.database.store import Face, FaceRejection, Store
 from focal.ui import people_view
@@ -155,6 +157,71 @@ def test_skipping_a_batch_shows_later_candidates_without_editing_groups(
     assert first.isdisjoint(second)
     assert first | second == set(people) - {anchor.id}
     assert counts == dict.fromkeys(people, 2)
+
+    # Cleanup
+    view.cancel()
+    view.close()
+
+
+def test_refine_people_rechecks_the_fast_shortlist_without_changing_groups(
+    qtbot: QtBot, candidates: tuple[Store, FaceService, list[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep only the pair supported by the alternate provider and leave decisions unapplied."""
+    # Arrange
+    store, service, people = candidates
+    primary = load_config(store)
+    marker = service.assets.parent / "models" / "buffalo_l" / "installation.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}")
+
+    def inspect(manager: ModelManager, preset_id: str, cancel: threading.Event) -> InstalledModel:
+        """Resolve local synthetic weights without any network activity."""
+        return InstalledModel(
+            preset_id, marker.parent / "detector.onnx", marker.parent / "recognizer.onnx"
+        )
+
+    class RefinedProvider(FakeProvider):
+        """Agree with the first four photos and distinguish all other groups."""
+
+        model_id = "synthetic-refinement"
+
+        def detect(self, image: Image.Image) -> list[Detection]:
+            """Return a second model's embedding at the same synthetic face location."""
+            pixel = image.getpixel((0, 0))
+            assert isinstance(pixel, tuple)
+            self.calls += 1
+            vector = (1.0, 0.0) if pixel[0] < 105 else (0.0, 1.0)
+            return [Detection((0.1, 0.1, 0.6, 0.7), vector, 0.99)]
+
+    provider = RefinedProvider()
+
+    def factory(config: FaceConfig) -> RefinedProvider:
+        """Ensure the optional pass loads the intended alternate preset."""
+        assert config.preset == "buffalo_l" and config.license_accepted
+        return provider
+
+    monkeypatch.setattr(ModelManager, "inspect", inspect)
+    view = PeopleView(service, provider_factory=factory)
+    qtbot.addWidget(view)
+    view.show()
+    qtbot.waitUntil(lambda: view.people.count() == 5 and not view.jobs)
+    anchor = view.selected
+    assert anchor is not None and anchor.id == people[0]
+
+    # Act
+    view.refine_review_button.click()
+    dialog = view.findChild(BatchPeopleReviewDialog)
+    assert dialog is not None
+    qtbot.waitUntil(lambda: not view.jobs)
+    refined = [pair.other(anchor.id).person_id for pair, _ in dialog.choices]
+    fast = service.suggest_merges(anchor.id, primary.similarity, threading.Event())
+
+    # Assert
+    assert refined == [people[1]] and len(fast) == 4
+    assert provider.calls == 10
+    assert not dialog.apply_button.isEnabled()
+    assert {person.id: person.count for person in service.people()} == dict.fromkeys(people, 2)
+    assert load_config(store) == primary
 
     # Cleanup
     view.cancel()
