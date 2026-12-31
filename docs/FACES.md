@@ -122,7 +122,17 @@ the number of current, non-ignored faces. Hover over a card to see its person ID
 and each group's face matches page through up to 100 items at a time. Double-click a group
 or select it and press **Enter** to open its faces in descending photo capture-date order.
 Choose **Back to People** to return to the group gallery. To merge two groups, drag one
-onto the group you want to keep, then confirm the destination.
+onto the group you want to keep, then confirm the destination. To look for a possible duplicate,
+select a group and choose **Review possible merges…**. pidx compares groups using at least two
+distinct photos on each side. It samples across each group's capture dates so photos from a similar
+stage can supply the evidence even when older examples look different. The review shows a pair of
+crops. **Merge groups** keeps the destination shown in the dialog. **Keep separate** confirms the
+two examples and records negative matches so regrouping can respect the decision. After each saved
+decision, the same dialog shows the next candidate until there are no more matches. **Cancel** ends
+the review and keeps decisions already made. If a preview is unavailable, **Skip** moves on without
+saving a decision for that pair.
+Groups with overlapping photos, prior negative matches, different saved names, or incompatible models
+are excluded from merge review.
 Right-click a group for its face matches, photos, and group corrections. Choose **Hide person** to
 remove the group from People and person-photo filters. To reverse it, enable **Show ignored groups**
 in **Settings → People**, save, then right-click the hidden group and choose **Restore person**.
@@ -135,10 +145,11 @@ open its full photo.
 - In the group gallery, right-click a group and choose **Rename…**, or select it and press **F2**. Press **Enter**
   to save or **Escape** to cancel. Renaming confirms the group’s existing detections. Future automatic matches
   remain suggestions until reviewed. If the name matches an existing group regardless of
-  capitalization, pidx asks before merging into that group. If several groups match, choose
-  the destination first. Cancel leaves both groups as they were.
+  capitalization, choose the destination in the inline controls and select **Merge groups**.
+  **Cancel** leaves both groups as they were.
 - In the photo viewer, hover over a face to see its outline and saved group name. Right-click the face
-  and choose **Change person name…** to rename the group across the library. The same merge confirmation applies.
+  and choose **Change person name…**, then use **Save name** to rename the group across the library.
+  Matching groups appear in the same inline merge controls.
   The viewer reports when the photo has no face labels available.
 - **Confirm** locks selected matches to their current person.
 - **Split / reject** moves selected faces to a new anonymous person, locks them, and records a negative
@@ -151,15 +162,18 @@ open its full photo.
   **Include ignored** to see it again, then **Restore** to retain its original confirmed assignment.
 - **View photos** opens the paginated photo grid filtered to that identity. The back control returns to People.
 
-**Settings → People → Regroup suggestions** recomputes only unlocked memberships using the current cosine threshold.
-Confirmed, named, split, merged, rejected and ignored corrections are retained. Anonymous suggestion
-IDs may change during regrouping. A higher threshold is more conservative; tune it on your own library.
-Two different detections from the same image are not automatically assigned to one person.
+**Settings → People → Regroup suggestions** reapplies matching to unlocked memberships using saved
+face embeddings. Confirmed, named, split, merged, rejected and ignored corrections are retained.
+Anonymous suggestion IDs may change during regrouping. **Face matching strictness** is available
+under Advanced settings. Two different detections from the same image cannot automatically join
+the same person.
 
-Among compatible matches above the cosine threshold, capture dates within seven days and GPS
-locations within five kilometers each contribute up to 0.02 to the ranking score. Missing metadata
-and known filesystem timestamp fallbacks contribute zero. Photos farther apart can still group based
-on their embeddings. The comparison uses the oldest eligible face for each person and model.
+Matching uses up to four varied examples per person and model. Confirmed examples, including ones
+obtained through a merge, take priority. A match must meet the cosine threshold and lead the next
+eligible person by a clear margin. When two people score too closely, pidx creates a separate
+suggested group for review. Compatible matches can receive up to 0.02 each for captures within
+seven days and locations within five kilometers. Missing metadata and filesystem timestamp
+fallbacks contribute zero.
 
 ## Persistence, cancellation and model changes
 
@@ -199,11 +213,9 @@ verifies the adapter with synthetic data. CUDA was additionally checked on an RT
 synthetic ONNX operations and face sessions. Pretrained-model accuracy and physical Wayland/X11
 operation need separate validation.
 
-Grouping processes unassigned faces in catalog ID order and compares each face against the oldest
-eligible representative per person with the same model fingerprint. It skips rejected identities and
-identities already matched in the same photo. If no candidate clears the cosine threshold, it creates
-a new suggested group. Representative queries are reused while the catalog is stable. NumPy scores
-candidates in bounded batches, with exact checks near the threshold and on ties. A pure-Python
-fallback uses the same matching rules. Comparisons still scale with unassigned faces × candidate
-people. Photos are reduced to at most 2400 pixels on the longest side before detection; small/distant/occluded faces
+Grouping processes unassigned faces in catalog ID order. It samples candidate examples across each
+group's timeline and caches a bounded set of examples while the catalog is stable. NumPy scores
+examples in bounded batches with exact checks near the threshold. The pure-Python fallback uses
+the same matching rules. Comparisons scale with the number of unassigned faces and candidate
+examples. Photos are reduced to at most 2400 pixels on the longest side before detection; small/distant/occluded faces
 can be missed, and similar-looking people can be grouped incorrectly. Always review automatic matches.

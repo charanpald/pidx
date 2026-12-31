@@ -227,7 +227,7 @@ def test_same_photo_faces_never_auto_merge(library: tuple[Store, FaceService, Pa
     """Verify same photo faces never auto merge."""
 
     # Arrange
-    _, service, _ = library
+    store, service, _ = library
 
     class Twins(FakeProvider):
         """Represent twins state and behavior."""
@@ -243,19 +243,13 @@ def test_same_photo_faces_never_auto_merge(library: tuple[Store, FaceService, Pa
 
     # Act
     service.cluster(0.7, threading.Event())
-    people = service.people()
+    with store.session() as session:
+        rows = list(session.execute(select(Face.photo_id, Face.person_id)))
 
     # Assert
-    assert len(people) == 2
-    assert all(card.count == 4 for card in people)
-
-    # Act
-    service.merge(people[1].id, people[0].id)
-    merged = service.people()
-
-    # Assert
-    assert len(merged) == 1
-    assert merged[0].count == 4
+    assert len(rows) == 8
+    assert all(person_id is not None for _, person_id in rows)
+    assert len(set(rows)) == len(rows)
 
 
 def test_zero_faces_cache_failure_retry_and_cancellation(
@@ -541,19 +535,20 @@ def test_sensitive_catalog_uses_private_permissions(
     store.engine.dispose()
 
 
-def test_cluster_reuses_oldest_representative_and_resolves_exact_ties(
+def test_cluster_uses_confirmed_pose_variations_after_a_merge(
     library: tuple[Store, FaceService, Path],
 ) -> None:
-    """An older matched detection becomes the representative for subsequent matches."""
+    """Keep new views together when a confirmed example matches better than the oldest face."""
     # Arrange
     store, service, _ = library
     service.index(FakeProvider(), threading.Event())
     with store.session() as session:
         faces = list(session.scalars(select(Face).order_by(Face.id)))
-    for face, vector in zip(faces, ([4, 3], [1, 0], [1, 0], [0.4, 0.9]), strict=True):
+    for face, vector in zip(faces, ([1, 0], [0.5, 0.866], [0.45, 0.893], [0, -1]), strict=True):
         Path(face.embedding_path).write_text(json.dumps(vector))
-    earlier = service.assign([faces[1].id])
-    later = service.assign([faces[2].id])
+    frontal = service.assign([faces[0].id])
+    profile = service.assign([faces[1].id])
+    service.merge(profile, frontal)
 
     # Act
     count = service.cluster(0.8, threading.Event())
@@ -562,7 +557,34 @@ def test_cluster_reuses_oldest_representative_and_resolves_exact_ties(
 
     # Assert
     assert count == 2
-    assert assignments == [later, earlier, later, later]
+    assert assignments[:3] == [frontal, frontal, frontal]
+    assert assignments[3] != frontal
+
+
+def test_cluster_creates_a_suggestion_when_two_people_match_equally(
+    library: tuple[Store, FaceService, Path],
+) -> None:
+    """Leave a close lookalike unconfirmed without choosing either named identity."""
+    # Arrange
+    store, service, _ = library
+    service.index(FakeProvider(), threading.Event())
+    with store.session() as session:
+        faces = list(session.scalars(select(Face).order_by(Face.id)))
+    for face, vector in zip(faces[:3], ([0.9, 0.4359], [0.9, -0.4359], [1, 0]), strict=True):
+        Path(face.embedding_path).write_text(json.dumps(vector))
+    first = service.assign([faces[0].id])
+    second = service.assign([faces[1].id])
+    service.rename(first, "First")
+    service.rename(second, "Second")
+
+    # Act
+    service.cluster(0.8, threading.Event())
+    with store.session() as session:
+        assigned = session.get_one(Face, faces[2].id)
+
+    # Assert
+    assert assigned.person_id not in (None, first, second)
+    assert not assigned.locked
 
 
 def test_cluster_refreshes_representatives_after_catalog_write(
@@ -597,11 +619,16 @@ def test_cluster_refreshes_representatives_after_catalog_write(
 
 
 @pytest.mark.parametrize(
-    ("cue", "near_cosine", "expect_near"),
-    [("date", 0.89, True), ("gps", 0.89, True), ("date", 0.79, False)],
+    ("cue", "near_cosine", "expected"),
+    [
+        ("both", 0.89, "near"),
+        ("date", 0.89, "separate"),
+        ("gps", 0.89, "separate"),
+        ("date", 0.79, "distant"),
+    ],
 )
 def test_capture_context_ranks_only_eligible_face_matches(
-    library: tuple[Store, FaceService, Path], cue: str, near_cosine: float, expect_near: bool
+    library: tuple[Store, FaceService, Path], cue: str, near_cosine: float, expected: str
 ) -> None:
     """Use nearby time or place as a tie-breaker without relaxing the cosine threshold."""
     # Arrange
@@ -611,10 +638,10 @@ def test_capture_context_ranks_only_eligible_face_matches(
         nearby, distant, target, _ = session.scalars(select(Face).order_by(Face.id)).all()
         nearby_photo = session.get_one(Photo, nearby.photo_id)
         target_photo = session.get_one(Photo, target.photo_id)
-        if cue == "date":
+        if cue in ("date", "both"):
             nearby_photo.capture = target_photo.capture = "2024:08:01 12:00:00"
             nearby_photo.metadata_json = target_photo.metadata_json = "{}"
-        else:
+        if cue in ("gps", "both"):
             nearby_photo.latitude = target_photo.latitude = 0.0
             nearby_photo.longitude, target_photo.longitude = 179.999, -179.999
     for face, similarity in ((nearby, near_cosine), (distant, 0.90), (target, 1.0)):
@@ -628,7 +655,10 @@ def test_capture_context_ranks_only_eligible_face_matches(
         grouped = session.get_one(Face, target.id).person_id
 
     # Assert
-    assert grouped == (near_id if expect_near else distant_id)
+    if expected == "separate":
+        assert grouped not in (None, near_id, distant_id)
+    else:
+        assert grouped == (near_id if expected == "near" else distant_id)
 
 
 def test_people_examples_prefer_highest_scoring_current_face(

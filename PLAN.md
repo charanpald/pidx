@@ -44,9 +44,9 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
   descending capture date and correction controls. Right-click a group for group actions.
 - [x] Settings → People contains model setup, manual indexing and regrouping controls, and the saved
   preference for showing ignored groups.
-- [x] Drag one People group onto another to merge after confirmation. Confirm a merge when an
-  inline name matches an existing person group.
-- [x] Hover over a face in the photo viewer to see its outline and name, or right-click to rename its group.
+- [x] Drag one People group onto another to merge after confirmation. When a name matches existing
+  groups, choose the destination and confirm the merge inline.
+- [x] Hover over a face in the photo viewer to see its outline and name, or right-click to rename its group inline.
 - [x] Double-click a face thumbnail to open its original in the full photo viewer.
 - [x] Persistent locks/rejections preserved during regrouping and same-version asset regeneration.
 - [x] Person-filtered virtual photo browsing.
@@ -60,8 +60,8 @@ Setup and licenses: [docs/FACES.md](docs/FACES.md). No pretrained weights were d
 Actual ONNX execution was tested with generated constant models and network connections blocked.
 CUDA 12 ONNX Runtime ran synthetic convolution and matrix multiplication on an RTX 2060, and
 both synthetic face sessions initialized with CUDA. Pretrained-model accuracy remains unverified.
-Face grouping keeps the oldest eligible representative per person and model in incrementally updated
-NumPy blocks. Capture day and nearby GPS can favor a close candidate after it passes the configured
+The original face grouper kept the oldest eligible representative per person and model in incrementally
+updated NumPy blocks. Capture day and nearby GPS can favor a close candidate after it passes the configured
 cosine threshold. The worker checks for concurrent catalog writes and preserves user corrections. At 2,200 generated
 faces, grouping took 3.295 s versus 5.982 s for distinct identities and 2.625 s versus 3.884 s
 with five faces per identity. See [the benchmark](docs/PERFORMANCE.md#synthetic-face-grouping).
@@ -70,6 +70,14 @@ future work. Cancellation cannot interrupt one inference.
 Changed checksums/model fingerprints archive prior corrections rather than mapping them blindly to
 new detections. Process kills can leave orphan assets; automated biometric purge/garbage collection
 is not implemented. Durable local AI job recovery is included in Phase 4.
+
+## Face grouping and merge review
+
+Face grouping uses up to four diverse examples per person and model, prioritizes confirmed faces
+and keeps close calls as separate suggestions. People reviews possible duplicates of the selected
+group in one cancellable dialog with example crops side by side. Merge review requires evidence
+from two photos in each group and samples across capture dates to find splits when appearances change. Keeping groups
+separate saves negative matches for regrouping.
 
 ## Phase 3 — semantic search: implemented
 
@@ -102,6 +110,8 @@ Forced-kill orphan cleanup and the 100k real-photo benchmark remain outstanding;
 ## Phase 4 — advanced features: implemented
 
 - [x] Full album create/rename/delete and batch membership management, including empty albums.
+- [x] File → Library Statistics shows a catalog snapshot of available photos, videos, favorites and
+  indexed file size, plus folder, album, missing original and recoverable Trash counts.
 - [x] Timeline with an expandable year/month tree, paginated day sections and full-scope viewer navigation.
 - [x] Exact SHA-256 groups and cached 64-bit dHash similarity groups, conservative leader-based
   matching, cancellable atomic publication and two-photo comparison with fitted previews.
@@ -398,12 +408,15 @@ Resume AI indexing can process them on demand.
 
 - [x] Scan local MP4, MOV, M4V, MKV, WebM, AVI, and MPEG files, store video metadata and
   bounded thumbnails, and browse them in the Videos sidebar section.
-- [x] Play, pause, seek, and mute videos in the existing viewer with Qt Multimedia.
+- [x] Play, pause, seek, and mute videos in the existing viewer with Qt Multimedia and icon buttons.
+- [x] Explicit local Whisper transcription with user-selected weights, timestamped transcripts,
+  and spoken phrase search across saved video transcripts.
 - [x] Browse document images in Documents. Manual inclusion and exclusion are catalog
   tag decisions. Optional local semantic indexing classifies likely documents against
   the current image checksum and retains manual decisions.
 - [x] Migration `0011_media_documents` defaults older catalog records to still images
   and backfills document estimates on the next semantic index pass from cached vectors.
+- [x] Migration `0012_video_transcripts` adds checksum-bound video transcripts to existing catalogs.
 
 Video indexing requires local FFmpeg and ffprobe binaries. Playback codec availability
 depends on the Qt Multimedia backend. Still-image AI and perceptual duplicate matching

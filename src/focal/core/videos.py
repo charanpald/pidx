@@ -9,7 +9,7 @@ from typing import Any
 from PIL import Image
 
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mpg", ".mpeg"})
-_INPUT_OPTIONS = (
+LOCAL_VIDEO_INPUT_OPTIONS = (
     "-protocol_whitelist",
     "file",
     "-format_whitelist",
@@ -40,7 +40,7 @@ def video_metadata(path: Path) -> tuple[int, int, dict[str, str]]:
         _read_video(
             "ffprobe",
             (
-                *_INPUT_OPTIONS,
+                *LOCAL_VIDEO_INPUT_OPTIONS,
                 "-select_streams",
                 "V:0",
                 "-show_entries",
@@ -75,7 +75,7 @@ def video_thumbnail(path: Path) -> Image.Image:
     frame = _read_video(
         "ffmpeg",
         (
-            *_INPUT_OPTIONS,
+            *LOCAL_VIDEO_INPUT_OPTIONS,
             "-threads",
             "2",
             "-i",

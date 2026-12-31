@@ -40,8 +40,9 @@ def catalog(tmp_path: Path) -> tuple[Store, Path, Path]:
     return store, root, data
 
 
-def test_backup_restore_remaps_assets_and_keeps_originals(tmp_path: Path) -> None:
-    """Verify backup restore remaps assets and keeps originals."""
+@pytest.mark.parametrize("revision", ["0008_empty_trash", "0011_media_documents"])
+def test_backup_restore_remaps_assets_and_keeps_originals(tmp_path: Path, revision: str) -> None:
+    """Restore catalog backups from supported prior revisions with their original assets."""
 
     # Arrange
     store, root, data = catalog(tmp_path)
@@ -61,7 +62,9 @@ def test_backup_restore_remaps_assets_and_keeps_originals(tmp_path: Path) -> Non
         connection.exec_driver_sql(
             "ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0"
         )
-        connection.exec_driver_sql("UPDATE alembic_version SET version_num='0008_empty_trash'")
+        connection.exec_driver_sql("DROP TABLE video_speech_segments")
+        connection.exec_driver_sql("DROP TABLE video_transcripts")
+        connection.exec_driver_sql("UPDATE alembic_version SET version_num=?", (revision,))
 
     # Act
     library.trash([photo.id])

@@ -16,6 +16,7 @@ from focal.database.store import (
     Photo,
     Store,
     recoverable_trash,
+    visible_photo,
 )
 from focal.services.tags import valid_name
 
@@ -30,6 +31,20 @@ class Collection:
     filters: SearchFilters
 
 
+@dataclass(frozen=True)
+class LibraryStatistics:
+    """Count available media and their indexed bytes alongside catalog organization and Trash."""
+
+    photos: int
+    videos: int
+    favorites: int
+    indexed_bytes: int
+    folders: int
+    albums: int
+    missing: int
+    trashed: int
+
+
 def batches(values: list[int], size: int = 500) -> Iterable[list[int]]:
     """Yield bounded ID batches to respect SQLite parameter limits."""
     for start in range(0, len(values), size):
@@ -42,6 +57,22 @@ class LibraryService:
     def __init__(self, store: Store) -> None:
         """Bind non-destructive batch organization to the injected catalog."""
         self.store = store
+
+    def statistics(self) -> LibraryStatistics:
+        """Read a single catalog snapshot without opening the original files."""
+        available = visible_photo()
+        statement = select(
+            func.count().filter(available, Photo.is_video.is_(False)),
+            func.count().filter(available, Photo.is_video.is_(True)),
+            func.count().filter(available, Photo.favorite.is_(True)),
+            func.coalesce(func.sum(Photo.size).filter(available), 0),
+            select(func.count()).select_from(Folder).scalar_subquery(),
+            select(func.count()).select_from(Album).scalar_subquery(),
+            func.count().filter(Photo.missing.is_(True), Photo.trashed.is_(False)),
+            func.count().filter(recoverable_trash()),
+        ).select_from(Photo)
+        with self.store.session() as session:
+            return LibraryStatistics(*session.execute(statement).one())
 
     def albums(self, offset: int = 0, limit: int = 100) -> list[Collection]:
         """Return virtual album membership and visible-photo counts from the catalog."""

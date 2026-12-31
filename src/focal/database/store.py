@@ -77,6 +77,31 @@ def visible_photo() -> ColumnElement[bool]:
     return Photo.missing.is_(False) & Photo.trashed.is_(False)
 
 
+class VideoTranscript(Base):
+    """Record a completed Whisper result for one version of a video, including empty results."""
+
+    __tablename__ = "video_transcripts"
+    photo_id: Mapped[int] = mapped_column(
+        ForeignKey("photos.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_checksum: Mapped[str] = mapped_column(String)
+    model_fingerprint: Mapped[str] = mapped_column(String)
+
+
+class VideoSpeechSegment(Base):
+    """Store a searchable line of private transcript with source-relative milliseconds."""
+
+    __tablename__ = "video_speech_segments"
+    photo_id: Mapped[int] = mapped_column(
+        ForeignKey("video_transcripts.photo_id", ondelete="CASCADE"), primary_key=True
+    )
+    ordinal: Mapped[int] = mapped_column(primary_key=True)
+    start_ms: Mapped[int] = mapped_column(Integer)
+    end_ms: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(String)
+    search_text: Mapped[str] = mapped_column(String)
+
+
 class Folder(Base):
     """Record a library root selected for scanning and monitoring."""
 

@@ -55,8 +55,24 @@ cancel indexing, completed entries remain available.
 Install `ffmpeg` and `ffprobe` from your distribution and make them available on
 `PATH`. Add or rescan folders to index MP4, MOV, M4V, MKV, WebM, AVI, and MPEG clips.
 Videos appear in the library and in **Videos**, with a play badge on their thumbnails.
-Open a video and use **Play**, **Pause**, the seek bar, or **Mute**. Playback depends
+Open a video and use the **Play/Pause** and **Mute/Unmute** icons or the seek bar. Playback depends
 on the codecs available to Qt Multimedia. Face and semantic indexing process still images.
+
+### Search spoken words
+
+Install [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and place `whisper-cli` on `PATH`
+along with `ffmpeg`. Obtain a local multilingual Whisper `.bin` model for whisper.cpp, such as
+`ggml-base.bin`. pidx uses only the model file you select.
+
+Right-click a clip in **Videos** or in the player, choose **Transcript…**, then choose
+**Transcribe with Whisper**. The first run asks for a local model. The transcript shows timestamps
+and includes **Copy transcript** for the full text. **Videos → Search transcripts…** searches across
+saved transcripts. Select a line and choose **Open at timestamp** to hear it in the original clip.
+Search matches literal text within each line, ignoring case. Automatic transcripts can contain errors.
+
+Transcription uses the first audio track. Audio extraction and recognition run locally after you
+request them. Temporary audio is removed when the job finishes or cancels. Saved transcripts are
+included in the private catalog backup and tied to the video's indexed checksum.
 
 ## Find document images
 

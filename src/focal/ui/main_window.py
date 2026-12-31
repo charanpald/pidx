@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from focal import __version__
-from focal.ai.faces import FaceService
+from focal.ai.faces import FaceService, PersonNameMatch
 from focal.ai.semantic_search import SemanticService
 from focal.core.cache import ThumbnailCache
 from focal.core.job_journal import JobJournal
@@ -45,12 +45,14 @@ from focal.core.thumbnails import ensure_cache
 from focal.database.store import BackgroundJob, Store
 from focal.services.library import LibraryService
 from focal.services.tags import TagService
+from focal.services.transcripts import TranscriptService
 from focal.ui.accessibility import label_controls, shortcut_text
 from focal.ui.autotags_view import AutotagsView
 from focal.ui.collections_view import CollectionsView
 from focal.ui.explore_view import ExploreView
 from focal.ui.icons import ui_icon
 from focal.ui.index_progress import IndexProgress
+from focal.ui.library_statistics import LibraryStatisticsDialog
 from focal.ui.people_view import PeopleView
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
 from focal.ui.photo_viewer import PhotoViewer
@@ -58,6 +60,7 @@ from focal.ui.places_view import PlacesView
 from focal.ui.search_view import SearchView
 from focal.ui.settings_view import SettingsDialog
 from focal.ui.timeline_view import TimelineView
+from focal.ui.transcripts import TranscriptDialog
 
 
 class MainWindow(QMainWindow):
@@ -73,6 +76,8 @@ class MainWindow(QMainWindow):
         """Assemble native views and coordinate injected catalog storage and worker pools."""
         super().__init__()
         self.store, self.cache = store, cache
+        self.transcript_service = TranscriptService(store)
+        self.transcript_dialog: TranscriptDialog | None = None
         self.default_cache = default_cache or cache
         self.config = config or AppConfig()
         self.journal = JobJournal(store)
@@ -172,6 +177,10 @@ class MainWindow(QMainWindow):
         self.count_label = QLabel("0 photos")
         self.count_label.setObjectName("libraryCount")
         heading.addWidget(self.count_label)
+        self.search_transcripts_button = QPushButton("Search transcripts…")
+        self.search_transcripts_button.clicked.connect(lambda: self.open_transcripts())
+        self.search_transcripts_button.hide()
+        heading.addWidget(self.search_transcripts_button, alignment=Qt.AlignmentFlag.AlignLeft)
         content.addWidget(self.gallery_header)
         self.person_back = QPushButton("People")
         self.person_back.setVisible(False)
@@ -339,6 +348,7 @@ class MainWindow(QMainWindow):
         action(file_menu, "Add &folder…", "Ctrl+O", self.choose_folder)
         action(file_menu, "&Rescan folders", "", self.rescan_folders)
         file_menu.addAction(self.pause_ai)
+        action(file_menu, "&Library Statistics…", "", self.library_statistics_dialog)
         action(file_menu, "&Settings…", "Ctrl+,", self.settings_dialog)
         action(file_menu, "&Quit", "Ctrl+Q", self.close)
         self.sidebar_action = QAction("Show &sidebar", self)
@@ -603,6 +613,17 @@ class MainWindow(QMainWindow):
             or self.viewer_pool.activeThreadCount()
             or self.retired_viewers
         )
+
+    def library_statistics_dialog(self) -> None:
+        """Open a fresh statistics snapshot and load it on the general worker pool."""
+        if self.closing or self.maintenance_mode:
+            return
+        dialog = LibraryStatisticsDialog(self)
+        library = LibraryService(self.store)
+        job = Job(lambda _cancel, _progress: library.statistics())
+        job.signals.result.connect(dialog.show_statistics)
+        self.run_task(job, on_error=dialog.show_error)
+        dialog.open()
 
     def settings_dialog(self) -> None:
         """Open advanced settings and apply accepted changes or a staged restore restart."""
@@ -1001,6 +1022,7 @@ class MainWindow(QMainWindow):
     def section(self, name: str) -> None:
         """Activate the requested sidebar view while preserving its appropriate controls."""
         self.extra_section = name if name in self.extra_views else ""
+        self.search_transcripts_button.setVisible(name == "Videos")
         self.gallery_header.setVisible(not self.extra_section and name not in ("People", "Search"))
         for key, view in self.extra_views.items():
             view.setVisible(key == name)
@@ -1064,10 +1086,10 @@ class MainWindow(QMainWindow):
         self._select_section("All Photos")
         self.import_folder(folder, reimport_emptied=True)
 
-    def run_task(self, job: Job) -> None:
+    def run_task(self, job: Job, *, on_error: Callable[[str], None] | None = None) -> None:
         """Retain a general worker until its completion signal releases UI references."""
         self.tasks.add(job)
-        job.signals.error.connect(self.show_error)
+        job.signals.error.connect(on_error if on_error is not None else self.show_error)
         job.signals.finished.connect(lambda: self.tasks.discard(job))
         self.pool.start(job)
 
@@ -1374,7 +1396,9 @@ class MainWindow(QMainWindow):
         """Open the original directly by photo ID, including from face review."""
         self.show_photo(0, {"ranked_ids": (photo_id,)})
 
-    def show_photo(self, position: int, browse: dict[str, object]) -> None:
+    def show_photo(
+        self, position: int, browse: dict[str, object], *, start_video_ms: int | None = None
+    ) -> None:
         """Open the original on a separate page of this window, preserving the gallery."""
         if self.closing or self.viewer is not None:
             return
@@ -1389,20 +1413,66 @@ class MainWindow(QMainWindow):
             browse=browse,
             embedded=True,
             face_service=self.face_service,
+            transcripts_enabled=True,
+            start_video_ms=start_video_ms,
         )
         self.viewer = viewer
         viewer.backRequested.connect(self.return_to_gallery)
         viewer.personNameRequested.connect(self.rename_viewer_person)
+        viewer.transcriptRequested.connect(self.open_transcripts)
+        viewer.name_conflict.mergeRequested.connect(self.people_view.merge_named_person)
+        self.people_view.jobControlsChanged.connect(viewer.set_person_editing_available)
+        viewer.set_person_editing_available(self.people_view.job_controls()[0])
         self.people_view.changed.connect(viewer.refresh_faces)
         self.pages.addWidget(viewer)
         self.pages.setCurrentWidget(viewer)
         viewer.update_fullscreen_button()
         viewer.canvas.setFocus()
 
+    def open_transcripts(self, photo_id: int | None = None) -> None:
+        """Open the local transcript reader for a video or the whole library."""
+        if self.closing or self.maintenance_mode or self.transcript_dialog is not None:
+            return
+        dialog = TranscriptDialog(
+            self.transcript_service,
+            self.settings,
+            lambda job, failed: self.run_task(job, on_error=failed),
+            self,
+            photo_id,
+        )
+        self.transcript_dialog = dialog
+        dialog.playRequested.connect(self.open_transcript_moment)
+
+        def closed(_: int) -> None:
+            """Release the dialog so another transcript search can be opened."""
+            self.transcript_dialog = None
+
+        dialog.finished.connect(closed)
+        dialog.open()
+
+    def open_transcript_moment(self, photo_id: int, start_ms: int) -> None:
+        """Seek in the current video or open the matching video at its transcript timestamp."""
+        viewer = self.viewer
+        if viewer is not None and viewer.current is not None and viewer.current.id == photo_id:
+            if viewer.video is not None:
+                viewer.video.seek_to(start_ms)
+            return
+        self.return_to_gallery()
+        self.show_photo(0, {"ranked_ids": (photo_id,)}, start_video_ms=start_ms)
+
     def rename_viewer_person(self, person_id: int, name: str) -> None:
-        """Open the shared person name editor from the active photo viewer."""
-        if self.viewer is not None and not self.closing:
-            self.people_view.prompt_name(person_id, name, self.viewer)
+        """Queue a viewer name edit and show matches only on the originating photo."""
+        viewer = self.viewer
+        if viewer is None or self.closing:
+            return
+        generation = viewer.generation
+
+        def show_matches(source_id: int, matches: list[PersonNameMatch]) -> None:
+            """Keep a pending merge off the gallery and any subsequently opened photo."""
+            if self.viewer is viewer and viewer.generation == generation and not self.closing:
+                viewer.name_conflict.show_matches(source_id, matches)
+
+        self.people_view.save_name(person_id, name, show_matches=show_matches)
 
     def return_to_gallery(self) -> None:
         """Restore the gallery immediately and retire the viewer after its jobs finish."""
@@ -1411,6 +1481,7 @@ class MainWindow(QMainWindow):
             return
         self.viewer = None
         self.people_view.changed.disconnect(viewer.refresh_faces)
+        self.people_view.jobControlsChanged.disconnect(viewer.set_person_editing_available)
         viewer.cancel_decode()
         self.pages.setCurrentWidget(self.library_page)
         self.pages.removeWidget(viewer)
@@ -1473,6 +1544,9 @@ class MainWindow(QMainWindow):
                 mutate(lambda ids: library.assign_album(ids, library.create_album(name)))
 
         menu.addAction("Add to album…", album)
+        photo = self.model.photo_at(index.row())
+        if photo is not None and photo.is_video:
+            menu.addAction("Transcript…", lambda: self.open_transcripts(photo.id))
         if self.gallery_title.text() != "Videos":
             tags = TagService(self.store)
             menu.addAction(
@@ -1522,6 +1596,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         """Defer closing until referenced background jobs have finished safely."""
         self.closing = True
+        if self.transcript_dialog is not None:
+            self.transcript_dialog.reject()
         self.return_to_gallery()
         self.monitor.stop()
         self.cache_timer.stop()

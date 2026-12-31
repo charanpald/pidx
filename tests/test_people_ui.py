@@ -13,7 +13,6 @@ from PySide6.QtGui import QContextMenuEvent, QDropEvent, QHelpEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QInputDialog,
     QLineEdit,
     QMenu,
     QMessageBox,
@@ -30,7 +29,7 @@ from focal.ai.models import Detection, FaceConfig, save_config
 from focal.core.scanner import scan
 from focal.core.search import SearchFilters
 from focal.core.settings import AppConfig, load_app_config
-from focal.database.store import Face, Photo, Store
+from focal.database.store import Face, Person, Photo, Store
 from focal.ui.face_settings import FaceSettings
 from focal.ui.index_progress import IndexProgress
 from focal.ui.main_window import MainWindow
@@ -697,9 +696,9 @@ def test_drag_group_onto_another_group(
 
 @pytest.mark.parametrize("confirm_merge", [False, True])
 def test_naming_a_group_with_an_existing_name(
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirm_merge: bool
+    qtbot: QtBot, tmp_path: Path, confirm_merge: bool
 ) -> None:
-    """Ask before merging a same-name group and preserve both groups when cancelled."""
+    """Review matching destinations inline and merge only the explicitly selected group."""
     # Arrange
     root = tmp_path / "photos"
     dataset(root, 5)
@@ -707,26 +706,19 @@ def test_naming_a_group_with_an_existing_name(
     scan(store, root, tmp_path / "cache", threading.Event())
     save_config(store, FaceConfig(minimum_faces=1))
     service = FaceService(store)
+    with store.session.begin() as session:
+        legacy_match = Person(hidden=True)
+        session.add(legacy_match)
+        session.flush()
+        legacy_id = legacy_match.id
     service.index(FakeProvider(), threading.Event())
     service.cluster(0.7, threading.Event())
     target, source = service.people(by_face_count=True)
     service.rename(target.id, "Alice")
-    prompts: list[str] = []
-
-    def question(
-        parent: PeopleView,
-        title: str,
-        message: str,
-        buttons: QMessageBox.StandardButton,
-        default: QMessageBox.StandardButton,
-    ) -> QMessageBox.StandardButton:
-        """Record the destination shown and simulate the user's decision."""
-        prompts.append(message)
-        return (
-            QMessageBox.StandardButton.Yes if confirm_merge else QMessageBox.StandardButton.Cancel
-        )
-
-    monkeypatch.setattr(QMessageBox, "question", question)
+    with store.session.begin() as session:
+        saved_legacy_match = session.get(Person, legacy_id)
+        assert saved_legacy_match is not None
+        saved_legacy_match.name = "ALICE"
     view = PeopleView(service)
     qtbot.addWidget(view)
     view.show()
@@ -739,12 +731,27 @@ def test_naming_a_group_with_an_existing_name(
     # Act
     qtbot.keyClicks(editor, "  alice  ")
     qtbot.keyClick(editor, Qt.Key.Key_Return)
-    qtbot.waitUntil(lambda: bool(prompts) and not view.jobs)
+    conflict = view.name_conflict
+    qtbot.waitUntil(lambda: conflict.isVisible() and not view.jobs)
+
+    # Assert
+    assert QApplication.activeModalWidget() is None
+    assert [conflict.destination.itemText(i) for i in range(conflict.destination.count())] == [
+        f"ALICE (person ID {legacy_id}, hidden)",
+        f"Alice (person ID {target.id})",
+    ]
+    assert [card.id for card in service.people(by_face_count=True)] == [target.id, source.id]
+
+    # Act
+    conflict.destination.setCurrentIndex(conflict.destination.findData(target.id))
+    button = conflict.merge_button if confirm_merge else conflict.cancel_button
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: not view.jobs)
     groups = service.people(by_face_count=True)
     faces = service.faces(person_id=target.id)
 
     # Assert
-    assert prompts == [f"Merge the group you are naming into Alice (person ID {target.id})?"]
+    assert not conflict.isVisible()
     if confirm_merge:
         assert [(card.id, card.name, card.count) for card in groups] == [(target.id, "Alice", 5)]
         assert len(faces) == 5 and all(face.locked for face in faces)
@@ -755,8 +762,9 @@ def test_naming_a_group_with_an_existing_name(
         assert view.people.count() == 2
 
 
+@pytest.mark.parametrize("matching_group", [False, True])
 def test_photo_viewer_shows_and_renames_hovered_face(
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    qtbot: QtBot, tmp_path: Path, matching_group: bool
 ) -> None:
     """Highlight a rotated photo's face, show its name, and refresh it after the menu edit."""
     # Arrange
@@ -769,8 +777,10 @@ def test_photo_viewer_shows_and_renames_hovered_face(
     service = FaceService(store)
     service.index(FakeProvider(), threading.Event())
     service.cluster(0.7, threading.Event())
-    person = service.people()[0]
+    person, other_person = service.people()
     service.rename(person.id, "Alice")
+    if matching_group:
+        service.rename(other_person.id, "Alicia")
     photo_id = service.faces(person_id=person.id)[0].photo_id
     window = MainWindow(store, cache)
     qtbot.addWidget(window)
@@ -798,8 +808,6 @@ def test_photo_viewer_shows_and_renames_hovered_face(
         )
         QApplication.sendEvent(viewport, event)
 
-    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Alicia", True))
-
     try:
         # Act
         move_pointer(point)
@@ -826,15 +834,39 @@ def test_photo_viewer_shows_and_renames_hovered_face(
         assert menu is not None
         qtbot.keyClick(menu, Qt.Key.Key_Down)
         qtbot.keyClick(menu, Qt.Key.Key_Return)
+        qtbot.waitUntil(viewer.person_name.isVisible)
+
+        # Assert
+        assert QApplication.activeModalWidget() is None
+        assert viewer.person_name.selectedText() == "Alice"
+
+        # Act
+        qtbot.keyClicks(viewer.person_name, "Alicia")
+        qtbot.keyClick(viewer.person_name, Qt.Key.Key_Return)
+        if matching_group:
+            conflict = viewer.name_conflict
+            qtbot.waitUntil(lambda: conflict.isVisible() and conflict.merge_button.isEnabled())
+
+            # Assert
+            assert QApplication.activeModalWidget() is None
+            assert conflict.destination.currentData() == other_person.id
+            assert viewer.face_regions[0].face.name == "Alice"
+
+            # Act
+            qtbot.mouseClick(conflict.merge_button, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(
             lambda: bool(viewer.face_regions) and viewer.face_regions[0].face.name == "Alicia"
         )
         people = service.people()
 
         # Assert
-        assert any(card.id == person.id and card.name == "Alicia" for card in people)
+        expected_id = other_person.id if matching_group else person.id
+        assert any(card.id == expected_id and card.name == "Alicia" for card in people)
+        assert viewer.face_regions[0].face.person_id == expected_id
         assert viewer.current is not None and viewer.current.id == photo_id
-        assert viewer.canvas.itemAt(point) is viewer.face_regions[0]
+        assert not viewer.person_name.isVisible()
+        region = viewer.face_regions[0]
+        assert viewer.canvas.itemAt(viewer.canvas.mapFromScene(region.rect().center())) is region
     finally:
         # Cleanup
         QToolTip.hideText()

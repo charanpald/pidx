@@ -270,6 +270,7 @@ class BackupService:
                 "0008_empty_trash",
                 "0009_remove_ratings",
                 "0010_face_cover_pose",
+                "0011_media_documents",
                 REVISION,
             }:
                 raise ValueError("Backup was created by an unsupported schema version")

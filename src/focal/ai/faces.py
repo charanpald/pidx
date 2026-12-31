@@ -10,11 +10,13 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from time import monotonic
 
 from PIL import Image, ImageOps
-from sqlalchemy import Connection, bindparam, delete, func, select, update
+from sqlalchemy import Connection, bindparam, delete, func, literal, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -22,6 +24,7 @@ from focal.ai.clustering import (
     CaptureContext,
     FaceRepresentative,
     FaceScorer,
+    cosine,
     normalize,
     read_embedding,
 )
@@ -100,6 +103,24 @@ class FaceCard:
     locked: bool
     ignored: bool
     auto_ignored: bool = False
+
+
+@dataclass(frozen=True)
+class MergeExample:
+    """Identify a current crop and its group for a side-by-side comparison."""
+
+    face_id: int
+    person_id: int
+    name: str
+    thumbnail: str
+
+
+@dataclass(frozen=True)
+class MergeSuggestion:
+    """Propose moving a possible duplicate into the preferred destination."""
+
+    source: MergeExample
+    target: MergeExample
 
 
 class FaceService:
@@ -339,27 +360,254 @@ class FaceService:
             source, target = session.get(Person, source_id), session.get(Person, target_id)
             if source is None or target is None or source.merged_into or target.merged_into:
                 raise ValueError("Source or target person no longer exists")
-            # Transfer negative constraints, preserving uniqueness when both targets were rejected.
-            session.connection().exec_driver_sql(
-                "INSERT OR IGNORE INTO face_rejections (face_id,person_id) "
-                "SELECT face_id,? FROM face_rejections WHERE person_id=?",
-                (target_id, source_id),
+            self._merge_people(session, source, target)
+
+    @staticmethod
+    def _merge_people(session: Session, source: Person, target: Person) -> None:
+        """Transfer assignments and corrections within the caller's write transaction."""
+        # Transfer negative constraints, preserving uniqueness when both targets were rejected.
+        session.connection().exec_driver_sql(
+            "INSERT OR IGNORE INTO face_rejections (face_id,person_id) "
+            "SELECT face_id,? FROM face_rejections WHERE person_id=?",
+            (target.id, source.id),
+        )
+        session.execute(delete(FaceRejection).where(FaceRejection.person_id == source.id))
+        session.execute(
+            update(Face)
+            .where(Face.person_id.in_([source.id, target.id]))
+            .values(person_id=target.id, locked=True)
+        )
+        session.execute(
+            delete(FaceRejection).where(
+                FaceRejection.person_id == target.id,
+                FaceRejection.face_id.in_(select(Face.id).where(Face.person_id == target.id)),
             )
-            session.execute(delete(FaceRejection).where(FaceRejection.person_id == source_id))
-            session.execute(
-                update(Face)
-                .where(Face.person_id.in_([source_id, target_id]))
-                .values(person_id=target_id, locked=True)
+        )
+        if not target.name and source.name:
+            target.name = source.name
+        source.merged_into = target.id
+
+    @staticmethod
+    def _merge_conflicts(session: Session, person_id: int) -> set[int]:
+        """Find groups sharing a current photo or a recorded negative match."""
+        current = (
+            select(Face.id, Face.photo_id, Face.person_id)
+            .join(Photo, Photo.id == Face.photo_id)
+            .where(*visible_faces(), Face.ignored.is_(False), Face.person_id.is_not(None))
+            .cte("current_faces")
+        )
+        own = current.alias()
+        photo_conflicts = (
+            select(current.c.person_id)
+            .join(own, own.c.photo_id == current.c.photo_id)
+            .where(own.c.person_id == person_id)
+        )
+        outgoing = (
+            select(FaceRejection.person_id)
+            .join(current, current.c.id == FaceRejection.face_id)
+            .where(current.c.person_id == person_id)
+        )
+        incoming = (
+            select(current.c.person_id)
+            .join(FaceRejection, current.c.id == FaceRejection.face_id)
+            .where(FaceRejection.person_id == person_id)
+        )
+        return set(session.scalars(photo_conflicts.union(outgoing, incoming)))
+
+    def suggest_merge(
+        self,
+        person_id: int,
+        threshold: float,
+        cancel: threading.Event,
+        *,
+        excluded_person_ids: frozenset[int] = frozenset(),
+    ) -> MergeSuggestion | None:
+        """Find the strongest eligible duplicate backed by two independent photo pairs.
+
+        Exclusions let a review session pass over unavailable previews without saving a rejection.
+        """
+        with self.store.session() as session:
+            person = session.get(Person, person_id)
+            if person is None or person.hidden or person.merged_into is not None:
+                return None
+            own_faces = (
+                face for face, _ in self._merge_review_rows(session, Face.person_id == person_id)
             )
-            session.execute(
-                delete(FaceRejection).where(
-                    FaceRejection.person_id == target_id,
-                    FaceRejection.face_id.in_(select(Face.id).where(Face.person_id == target_id)),
+            own_samples = {
+                model_id: self._merge_samples(faces)
+                for model_id, faces in groupby(own_faces, key=lambda face: face.model_id)
+            }
+            own_samples = {
+                model_id: samples for model_id, samples in own_samples.items() if len(samples) >= 2
+            }
+            if not own_samples or cancel.is_set():
+                return None
+            blocked = self._merge_conflicts(session, person_id) | excluded_person_ids
+            candidates = self._merge_review_rows(
+                session, Face.person_id != person_id, Face.model_id.in_(own_samples)
+            )
+            best_score = max(0.60, threshold - 0.04)
+            best = None
+            for (candidate_id, model_id, name), rows in groupby(
+                candidates,
+                key=lambda row: (row[0].person_id, row[0].model_id, row[1]),
+            ):
+                if cancel.is_set():
+                    return None
+                if (
+                    candidate_id is None
+                    or candidate_id in blocked
+                    or (name and person.name and name.casefold() != person.name.casefold())
+                ):
+                    continue
+                samples = self._merge_samples(row[0] for row in rows)
+                evidence = self._merge_evidence(own_samples[model_id], samples, best_score)
+                if evidence is None:
+                    continue
+                best_score, own_face, other_face = evidence
+                own_example = MergeExample(own_face.id, person.id, person.name, own_face.thumbnail)
+                other_example = MergeExample(
+                    other_face.id, candidate_id, name, other_face.thumbnail
                 )
+                best = (
+                    MergeSuggestion(own_example, other_example)
+                    if name and not person.name
+                    else MergeSuggestion(other_example, own_example)
+                )
+            return best
+
+    @staticmethod
+    def _merge_review_rows(
+        session: Session, *filters: ColumnElement[bool]
+    ) -> Iterator[tuple[Face, str]]:
+        """Stream at most twelve date-spread photos per eligible group and model."""
+        partition = (Face.person_id, Face.model_id)
+        ranked = (
+            select(
+                Face.id,
+                func.row_number()
+                .over(partition_by=partition, order_by=(Photo.capture, Photo.id, Face.id))
+                .label("rank"),
+                func.count().over(partition_by=partition).label("population"),
             )
-            if not target.name and source.name:
-                target.name = source.name
-            source.merged_into = target_id
+            .join(Photo, Photo.id == Face.photo_id)
+            .join(Person, Person.id == Face.person_id)
+            .where(
+                *visible_faces(),
+                Face.ignored.is_(False),
+                Person.hidden.is_(False),
+                Person.merged_into.is_(None),
+                *filters,
+            )
+            .subquery()
+        )
+        # Keep two examples at each end so a recent or early appearance can supply both matches.
+        rows = session.execute(
+            select(Face, Person.name)
+            .join(Person, Person.id == Face.person_id)
+            .join(ranked, ranked.c.id == Face.id)
+            .where(
+                (ranked.c.rank <= 2)
+                | (ranked.c.rank >= ranked.c.population - 1)
+                | ((ranked.c.rank - 1) % func.max(1, (ranked.c.population + 6) // 8) == 0)
+            )
+            .order_by(Face.person_id, Face.model_id, ranked.c.rank)
+            .execution_options(yield_per=64)
+        )
+        return ((face, name) for face, name in rows)
+
+    @staticmethod
+    def _merge_evidence(
+        own_samples: list[tuple[Face, tuple[float, ...]]],
+        other_samples: list[tuple[Face, tuple[float, ...]]],
+        minimum_score: float,
+    ) -> tuple[float, Face, Face] | None:
+        """Rank independent pairs by their weaker score and return the stronger pair's crops."""
+        matches = [
+            (score, left, right)
+            for left, left_vector in own_samples
+            for right, right_vector in other_samples
+            if (score := cosine(left_vector, right_vector)) > minimum_score
+        ]
+        matches.sort(key=lambda match: match[0], reverse=True)
+        for index, (weaker_score, left, right) in enumerate(matches):
+            for _, stronger_left, stronger_right in matches[:index]:
+                if (
+                    left.photo_id != stronger_left.photo_id
+                    and right.photo_id != stronger_right.photo_id
+                ):
+                    return weaker_score, stronger_left, stronger_right
+        return None
+
+    @staticmethod
+    def _merge_samples(faces: Iterable[Face]) -> list[tuple[Face, tuple[float, ...]]]:
+        """Read valid embeddings from the bounded photo sample for merge evidence."""
+        samples: list[tuple[Face, tuple[float, ...]]] = []
+        photos: set[int] = set()
+        for face in faces:
+            if face.photo_id in photos:
+                continue
+            try:
+                vector = read_embedding(face.embedding_path)
+            except (OSError, TypeError, ValueError):
+                log.warning("Could not read face %s for merge review", face.id)
+                continue
+            samples.append((face, vector))
+            photos.add(face.photo_id)
+        return samples
+
+    def decide_merge(self, suggestion: MergeSuggestion, *, merge: bool) -> None:
+        """Apply a reviewed merge or save reciprocal negative matches and the reviewed anchors."""
+        with self.store.session.begin() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            groups = []
+            faces = []
+            for example in (suggestion.source, suggestion.target):
+                person = session.get(Person, example.person_id)
+                face = session.scalar(
+                    select(Face)
+                    .join(Photo, Photo.id == Face.photo_id)
+                    .where(*visible_faces(), Face.id == example.face_id, Face.ignored.is_(False))
+                )
+                if (
+                    person is None
+                    or person.hidden
+                    or person.merged_into is not None
+                    or person.name != example.name
+                    or face is None
+                    or face.person_id != person.id
+                ):
+                    raise ValueError("These groups changed. Review a new suggestion.")
+                groups.append(person)
+                faces.append(face)
+            source, target = groups
+            if (
+                source.id == target.id
+                or faces[0].model_id != faces[1].model_id
+                or target.id in self._merge_conflicts(session, source.id)
+            ):
+                raise ValueError("These groups changed. Review a new suggestion.")
+            if merge:
+                self._merge_people(session, source, target)
+                return
+            for face in faces:
+                face.locked = True
+            for own, other in ((source, target), (target, source)):
+                members = (
+                    select(Face.id, literal(other.id))
+                    .join(Photo, Photo.id == Face.photo_id)
+                    .where(
+                        *visible_faces(),
+                        Face.person_id == own.id,
+                        Face.ignored.is_(False),
+                        Face.model_id == faces[0].model_id,
+                    )
+                )
+                session.execute(
+                    insert(FaceRejection)
+                    .from_select(["face_id", "person_id"], members)
+                    .on_conflict_do_nothing()
+                )
 
     def index(
         self,
@@ -688,6 +936,7 @@ class FaceService:
         scorers: dict[str, FaceScorer] = {}
         version = None
         count = last_id = 0
+        minimum_anchor = min(0.98, threshold + 0.05)
         next_face = (
             select(Face, Photo.capture, Photo.metadata_json, Photo.latitude, Photo.longitude)
             .join(Photo, Face.photo_id == Photo.id)
@@ -743,10 +992,14 @@ class FaceService:
 
             if scorer is None:
                 scorer = FaceScorer()
-                for representative in representatives:
+                for representative, locked in representatives:
                     if cancel.is_set():
                         return count
-                    scorer.add(representative, read_embedding(representative.path))
+                    scorer.add(
+                        representative,
+                        read_embedding(representative.path),
+                        -1.0 if locked else minimum_anchor,
+                    )
                 scorers[face.model_id] = scorer
             vector = read_embedding(face.embedding_path)
             context = CaptureContext.from_metadata(capture, metadata, latitude, longitude)
@@ -777,48 +1030,68 @@ class FaceService:
                     session.flush()
                     best_id = person.id
                 current.person_id = best_id
-            if best is None or face.id < best.id:
-                scorer.add(
-                    FaceRepresentative(face.id, best_id, face.embedding_path, context), vector
-                )
+            scorer.add(
+                FaceRepresentative(face.id, best_id, face.photo_id, face.embedding_path, context),
+                vector,
+                minimum_anchor,
+            )
             count += 1
             progress(f"Grouped {count} faces; suggestions need review")
         return count
 
     @staticmethod
-    def _representatives(session: Session, model_id: str) -> Iterable[FaceRepresentative]:
-        """Read the oldest visible, non-ignored representative per person for this model."""
-        oldest = (
-            select(func.min(Face.id))
-            .join(Photo, Face.photo_id == Photo.id)
+    def _representatives(
+        session: Session, model_id: str
+    ) -> Iterable[tuple[FaceRepresentative, bool]]:
+        """Read a bounded sample per person in this model, considering confirmed faces first."""
+        partition = (Face.person_id, Face.locked)
+        ranked = (
+            select(
+                Face.id,
+                func.row_number().over(partition_by=partition, order_by=Face.id).label("rank"),
+                func.count().over(partition_by=partition).label("population"),
+            )
+            .join(Photo, Photo.id == Face.photo_id)
             .where(
                 *visible_faces(),
                 Face.person_id.is_not(None),
                 Face.ignored.is_(False),
                 Face.model_id == model_id,
             )
-            .group_by(Face.person_id)
+            .subquery()
         )
         candidates = (
             select(
                 Face.person_id,
                 Face.id,
+                Face.photo_id,
                 Face.embedding_path,
+                Face.locked,
                 Photo.capture,
                 Photo.metadata_json,
                 Photo.latitude,
                 Photo.longitude,
             )
-            .join(Photo, Face.photo_id == Photo.id)
-            .where(Face.id.in_(oldest))
+            .join(Photo, Photo.id == Face.photo_id)
+            .join(ranked, ranked.c.id == Face.id)
+            # Spread the samples through each group's history, including both endpoints.
+            .where(
+                ((ranked.c.rank - 1) % func.max(1, (ranked.c.population + 10) // 12) == 0)
+                | (ranked.c.rank == ranked.c.population)
+            )
+            .order_by(Face.person_id, Face.locked.desc(), ranked.c.rank)
         )
-        for person_id, face_id, path, capture, metadata, latitude, longitude in session.execute(
+        for pid, face_id, photo_id, path, locked, capture, metadata, lat, lon in session.execute(
             candidates
         ):
-            if person_id is not None:
-                yield FaceRepresentative(
-                    face_id,
-                    person_id,
-                    path,
-                    CaptureContext.from_metadata(capture, metadata, latitude, longitude),
+            if pid is not None:
+                yield (
+                    FaceRepresentative(
+                        face_id,
+                        pid,
+                        photo_id,
+                        path,
+                        CaptureContext.from_metadata(capture, metadata, lat, lon),
+                    ),
+                    locked,
                 )

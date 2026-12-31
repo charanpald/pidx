@@ -93,7 +93,7 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     qtbot.addWidget(viewer)
     viewer.show()
     qtbot.waitUntil(lambda: len(viewer.scene.items()) == 1)
-    buttons = viewer.findChildren(QtWidgets.QPushButton)
+    buttons = viewer.toolbar_bar.findChildren(QtWidgets.QPushButton)
     next(button for button in buttons if button.text() == "Rotate view").click()
     viewer.favorite_button.click()
     qtbot.waitUntil(lambda: bool(store.page(favorites=True)))
@@ -112,7 +112,7 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
         "Favorite",
     ]
     assert len(store.page(favorites=True)) == 1
-    assert not viewer.findChildren(QtWidgets.QLabel)
+    assert not any(label.isVisible() for label in viewer.findChildren(QtWidgets.QLabel))
     assert not viewer.findChildren(QtWidgets.QTabWidget)
 
     # Cleanup

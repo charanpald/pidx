@@ -166,7 +166,10 @@ class FaceSettings(QDialog):
         self.threshold.setRange(0.1, 0.99)
         self.threshold.setSingleStep(0.01)
         self.threshold.setValue(config.similarity)
-        advanced_form.addRow("Grouping cosine threshold", self.threshold)
+        self.threshold.setToolTip(
+            "Higher values require a closer facial match and can create more separate groups."
+        )
+        advanced_form.addRow("Face matching strictness", self.threshold)
         self.detection = QDoubleSpinBox()
         self.detection.setRange(0.1, 0.99)
         self.detection.setSingleStep(0.05)

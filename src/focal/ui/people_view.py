@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from focal.ai.faces import FaceCard, FaceService, PersonCard, PersonNameMatch
+from focal.ai.faces import FaceCard, FaceService, MergeSuggestion, PersonCard, PersonNameMatch
 from focal.ai.model_catalog import ModelManager
 from focal.ai.models import (
     FaceConfig,
@@ -65,6 +65,8 @@ from focal.core.job_journal import JobJournal
 from focal.core.jobs import Job
 from focal.ui.face_settings import FaceSettings
 from focal.ui.icons import ui_icon
+from focal.ui.merge_review import MergeReviewDialog
+from focal.ui.person_name import PersonNameConflict
 
 LIMIT = 100
 PERSON_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -81,6 +83,7 @@ class PersonNameDelegate(QStyledItemDelegate):
         """Populate the text editor with the bare name and select it for replacement."""
         if isinstance(editor, QLineEdit):
             editor.setAccessibleName("Person name")
+            editor.setMaxLength(200)
             editor.setText(index.data(PERSON_NAME_ROLE))
             editor.selectAll()
 
@@ -201,6 +204,8 @@ class PeopleView(QWidget):
         self.jobs: set[Job] = set()
         self.mutations: set[Job] = set()
         self.running: Job | None = None
+        self.merge_review_dialog: MergeReviewDialog | None = None
+        self.merge_review_job: Job | None = None
         self.index_paused = False
         self.pending_index = False
         self.provider: FaceProvider | None = None
@@ -261,6 +266,13 @@ class PeopleView(QWidget):
         self.empty_groups.hide()
         gallery_layout.addWidget(self.empty_groups)
         gallery_layout.addWidget(self.people, 1)
+        self.name_conflict = PersonNameConflict()
+        self.name_conflict.mergeRequested.connect(self.merge_named_person)
+        gallery_layout.addWidget(self.name_conflict)
+        self.merge_review_button = QPushButton("Review possible merges…")
+        self.merge_review_button.setToolTip("Look for another group matching the selected person")
+        self.merge_review_button.clicked.connect(self.review_possible_merges)
+        gallery_layout.addWidget(self.merge_review_button, alignment=Qt.AlignmentFlag.AlignLeft)
         paging = QHBoxLayout()
         self.prev = QPushButton("Previous people")
         self.prev.clicked.connect(lambda: self.page_people(-1))
@@ -337,12 +349,19 @@ class PeopleView(QWidget):
         job.signals.result.connect(loaded)
         self.submit(job)
 
-    def submit(self, job: Job, mutation: bool = False, background: bool = False) -> None:
+    def submit(
+        self,
+        job: Job,
+        mutation: bool = False,
+        background: bool = False,
+        *,
+        on_error: Callable[[str], None] | None = None,
+    ) -> None:
         """Serialize face jobs and retain mutation state until completion."""
         self.jobs.add(job)
         if mutation:
             self.mutations.add(job)
-        job.signals.error.connect(self.index_error if background else self.error)
+        job.signals.error.connect(on_error or (self.index_error if background else self.error))
 
         def finished() -> None:
             """Release completed worker state and update the available controls."""
@@ -524,6 +543,8 @@ class PeopleView(QWidget):
     def cancel(self, resume: bool = False) -> None:
         """Request cancellation after the current non-interruptible operation."""
         self.pending_index = False
+        if self.merge_review_dialog is not None:
+            self.merge_review_dialog.reject()
         if self.running:
             if not self.running.cancel.is_set():
                 self.running.cancel.resume_on_restart = resume
@@ -547,6 +568,12 @@ class PeopleView(QWidget):
         self.jobControlsChanged.emit(*self.job_controls())
         idle = not self.mutations and self.running is None
         self.people.setDragEnabled(idle)
+        self.name_conflict.merge_button.setEnabled(idle)
+        can_review_merges = self.selected is not None and not self.selected.hidden
+        self.merge_review_button.setVisible(can_review_merges)
+        self.merge_review_button.setEnabled(
+            idle and can_review_merges and self.merge_review_dialog is None
+        )
         can_edit_faces = bool(self.faces.selectedItems()) and idle
         for button in self.face_actions:
             button.setEnabled(can_edit_faces)
@@ -640,6 +667,8 @@ class PeopleView(QWidget):
     def select_person(self, row: int) -> None:
         """Select an identity for gallery actions without opening its faces."""
         self.selected = self.people_records[row] if 0 <= row < len(self.people_records) else None
+        if self.selected is None or self.name_conflict.source_id != self.selected.id:
+            self.name_conflict.dismiss()
         self.update_actions()
 
     def person_menu(self, point: QPoint) -> None:
@@ -797,66 +826,44 @@ class PeopleView(QWidget):
         """Open the inline name editor for the selected person while edits are available."""
         item = self.people.currentItem()
         if item is not None and not self.mutations and self.running is None:
+            self.name_conflict.dismiss()
             self.people.editItem(item)
 
-    def prompt_name(self, person_id: int, name: str, parent: QWidget) -> None:
-        """Prompt from the photo viewer and use the same serialized rename as People."""
-        if self.mutations or self.running is not None:
-            QMessageBox.information(
-                parent, "Change person name", "Wait for face work to finish, then try again."
-            )
-            return
-        value, accepted = QInputDialog.getText(
-            parent, "Change person name", "Name for this person across all photos:", text=name
-        )
-        if accepted and value.strip() and value.strip() != name:
-            self.save_name(person_id, value, dialog_parent=parent)
-
-    def save_name(self, person_id: int, name: str, *, dialog_parent: QWidget | None = None) -> None:
-        """Save a unique name or ask before merging into an existing named group."""
+    def save_name(
+        self,
+        person_id: int,
+        name: str,
+        *,
+        show_matches: Callable[[int, list[PersonNameMatch]], None] | None = None,
+    ) -> None:
+        """Save a unique name or show matching groups inline in the originating view."""
         if self.mutations or self.running is not None:
             return
         job = Job(lambda cancel, progress: self.service.rename(person_id, name))
 
         def ready(matches: list[PersonNameMatch]) -> None:
-            """Refresh after a rename or confirm a merge while identity edits are disabled."""
+            """Refresh after a rename or offer a merge in the active editing context."""
             if job.cancel.is_set():
                 return
             if not matches:
                 self.reload()
                 self.changed.emit()
-                return
-            target = matches[0]
-            if len(matches) > 1:
-                choices = {
-                    f"{match.name} (person ID {match.id}{', hidden' if match.hidden else ''})": match
-                    for match in matches
-                }
-                choice, accepted = QInputDialog.getItem(
-                    dialog_parent or self,
-                    "Matching people",
-                    "Choose the group to merge into:",
-                    list(choices),
-                    editable=False,
-                )
-                if not accepted:
-                    return
-                target = choices[choice]
-            label = f"{target.name} (person ID {target.id}{', hidden' if target.hidden else ''})"
-            if (
-                QMessageBox.question(
-                    dialog_parent or self,
-                    "Merge people?",
-                    f"Merge the group you are naming into {label}?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                    QMessageBox.StandardButton.Cancel,
-                )
-                == QMessageBox.StandardButton.Yes
+            elif show_matches is not None:
+                show_matches(person_id, matches)
+            elif (
+                self.selected is not None
+                and self.selected.id == person_id
+                and self.pages.currentWidget() is self.gallery
             ):
-                self.edit(lambda: self.service.merge(person_id, target.id))
+                self.name_conflict.show_matches(person_id, matches)
 
         job.signals.result.connect(ready)
         self.submit(job, mutation=True)
+
+    def merge_named_person(self, source_id: int, target_id: int) -> None:
+        """Queue the explicitly selected destination on the face worker when idle."""
+        if not self.mutations and self.running is None:
+            self.edit(lambda: self.service.merge(source_id, target_id))
 
     def target(self, title: str) -> int | None:
         """Choose an existing identity as the destination of a manual correction."""
@@ -890,6 +897,123 @@ class PeopleView(QWidget):
             == QMessageBox.StandardButton.Yes
         ):
             self.edit(lambda: self.service.merge(source_id, target_id))
+
+    def review_possible_merges(self) -> None:
+        """Review each eligible duplicate of the selected group in one dialog."""
+        person = self.selected
+        if (
+            person is None
+            or person.hidden
+            or self.mutations
+            or self.running is not None
+            or self.merge_review_dialog is not None
+        ):
+            return
+        person_id, threshold = person.id, self.config.similarity
+        dialog = MergeReviewDialog(self)
+        self.merge_review_dialog = dialog
+        current: MergeSuggestion | None = None
+        skipped_person_ids: set[int] = set()
+        reviewed = 0
+
+        def failed(_: str) -> None:
+            """End a failed review visibly while leaving prior decisions saved."""
+            if self.merge_review_dialog is dialog:
+                dialog.show_end("Could not finish merge review. Open it again to retry.")
+
+        def find_next() -> None:
+            """Recheck evidence against current membership and saved negative matches."""
+            if self.merge_review_dialog is not dialog:
+                return
+            anchor_id, excluded = person_id, frozenset(skipped_person_ids)
+            dialog.show_pending("Looking for possible merges…")
+
+            def read(
+                cancel: threading.Event, progress: Callable[[str], None]
+            ) -> tuple[MergeSuggestion, QImage, QImage] | None:
+                """Find the best remaining pair and decode its preview crops off the UI thread."""
+                suggestion = self.service.suggest_merge(
+                    anchor_id, threshold, cancel, excluded_person_ids=excluded
+                )
+                if suggestion is None or cancel.is_set():
+                    return None
+                return (
+                    suggestion,
+                    QImage(suggestion.source.thumbnail),
+                    QImage(suggestion.target.thumbnail),
+                )
+
+            def ready(result: tuple[MergeSuggestion, QImage, QImage] | None) -> None:
+                """Update the same dialog unless the reviewer has already cancelled."""
+                nonlocal current
+                if self.merge_review_dialog is not dialog or job.cancel.is_set():
+                    return
+                if result is None:
+                    message = (
+                        "No more possible merges."
+                        if reviewed or skipped_person_ids
+                        else ("No possible merges found for this group.")
+                    )
+                    dialog.show_end(message)
+                    return
+                current = result[0]
+                dialog.show_suggestion(*result)
+
+            def finished() -> None:
+                """Release this lookup without disturbing a subsequent one."""
+                if self.merge_review_job is job:
+                    self.merge_review_job = None
+
+            job = Job(read)
+            self.merge_review_job = job
+            job.signals.result.connect(ready)
+            job.signals.finished.connect(finished)
+            self.submit(job, mutation=True, on_error=failed)
+
+        def decide(merge: bool) -> None:
+            """Save the chosen action, then continue using the surviving group."""
+            nonlocal current
+            suggestion = current
+            if suggestion is None:
+                return
+            current = None
+            dialog.show_pending("Saving decision…")
+            job = Job(lambda cancel, progress: self.service.decide_merge(suggestion, merge=merge))
+
+            def saved(_: object) -> None:
+                """Publish the correction and continue only while this review is open."""
+                nonlocal person_id, reviewed
+                if merge:
+                    person_id = suggestion.target.person_id
+                reviewed += 1
+                self.reload()
+                self.changed.emit()
+                find_next()
+
+            job.signals.result.connect(saved)
+            self.submit(job, mutation=True, on_error=failed)
+
+        def skip() -> None:
+            """Pass over an unavailable preview without writing a catalog correction."""
+            nonlocal current
+            if current is not None:
+                other = current.target if current.source.person_id == person_id else current.source
+                skipped_person_ids.add(other.person_id)
+                current = None
+                find_next()
+
+        def closed(_: int) -> None:
+            """Cancel the outstanding lookup and let any submitted decision finish."""
+            self.merge_review_dialog = None
+            if self.merge_review_job is not None:
+                self.merge_review_job.cancel.set()
+            self.update_actions()
+
+        dialog.decisionRequested.connect(decide)
+        dialog.skipRequested.connect(skip)
+        dialog.finished.connect(closed)
+        dialog.open()
+        find_next()
 
     def merge(self) -> None:
         """Merge selected identities through the serialized correction service."""

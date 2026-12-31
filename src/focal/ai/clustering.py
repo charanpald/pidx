@@ -8,6 +8,7 @@ import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
+from heapq import nlargest
 from operator import mul
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -82,10 +83,11 @@ class CaptureContext:
 
 @dataclass(frozen=True)
 class FaceRepresentative:
-    """Identify the oldest eligible detection representing one person and model."""
+    """Identify one example detection of a person in a compatible model space."""
 
     id: int
     person_id: int
+    photo_id: int
     path: str
     context: CaptureContext
 
@@ -94,7 +96,7 @@ class FaceRepresentative:
 class RepresentativeBlock:
     """Hold up to 256 compatible representatives and their optional native scoring matrix."""
 
-    faces: list[FaceRepresentative | None]
+    faces: list[FaceRepresentative]
     matrix: NDArray[np.float64] | None
 
 
@@ -102,11 +104,13 @@ class FaceScorer:
     """Cluster one model with an incrementally updated blockwise cosine search."""
 
     block_size = 256
+    max_examples = 4
+    ambiguity_margin = 0.025
 
     def __init__(self) -> None:
         """Initialize optional NumPy acceleration and bounded per-model matrix storage."""
         self.blocks: dict[int, list[RepresentativeBlock]] = {}
-        self.slots: dict[int, tuple[int, int, int]] = {}
+        self.slots: dict[tuple[int, int], list[tuple[int, int]]] = {}
         self.remaining_bytes = 64 * 1024 * 1024
         try:
             import numpy
@@ -115,23 +119,31 @@ class FaceScorer:
         else:
             self.numpy = numpy
 
-    def add(self, face: FaceRepresentative, vector: tuple[float, ...]) -> None:
-        """Append a representative or replace it with an older detection for that person."""
+    def add(
+        self, face: FaceRepresentative, vector: tuple[float, ...], minimum_anchor: float
+    ) -> None:
+        """Keep varied examples from separate photos, using a strong anchor for unlocked faces."""
         dimension = len(vector)
-        slot = self.slots.get(face.person_id)
-        if slot is not None:
-            old_dimension, block_id, row = slot
-            block = self.blocks[old_dimension][block_id]
-            if old_dimension == dimension:
-                block.faces[row] = face
-                if block.matrix is not None:
-                    block.matrix[row] = vector
-                return
-            block.faces[row] = None
-            if block.matrix is not None:
-                block.matrix[row] = 0
-
         blocks = self.blocks.setdefault(dimension, [])
+        slots = self.slots.setdefault((face.person_id, dimension), [])
+        if len(slots) == self.max_examples:
+            return
+        for index, (block_id, row) in enumerate(slots):
+            block = blocks[block_id]
+            example = block.faces[row]
+            if face.photo_id == example.photo_id:
+                return
+            similarity = cosine(
+                vector,
+                (
+                    block.matrix[row].tolist()
+                    if block.matrix is not None
+                    else read_embedding(example.path)
+                ),
+            )
+            if similarity >= 0.96 or (index == 0 and similarity < minimum_anchor):
+                return
+
         if not blocks or len(blocks[-1].faces) == self.block_size:
             matrix = None
             size = self.block_size * dimension * 8
@@ -141,7 +153,7 @@ class FaceScorer:
             blocks.append(RepresentativeBlock([], matrix))
         block = blocks[-1]
         row = len(block.faces)
-        self.slots[face.person_id] = dimension, len(blocks) - 1, row
+        slots.append((len(blocks) - 1, row))
         block.faces.append(face)
         if block.matrix is not None:
             block.matrix[row] = vector
@@ -154,17 +166,15 @@ class FaceScorer:
         threshold: float,
         cancel: threading.Event,
     ) -> FaceRepresentative | None:
-        """Choose the highest context-adjusted score among valid raw cosine matches."""
-        best = None
-        best_score = threshold
+        """Choose a clear winner among distinct identities that clear the raw cosine floor."""
+        candidates: dict[int, tuple[float, int, FaceRepresentative]] = {}
         dimension = len(vector)
         np = self.numpy
         query = np.asarray(vector) if np is not None else None
         blocked_rows: dict[int, list[int]] = {}
         for person_id in excluded:
-            slot = self.slots.get(person_id)
-            if slot is not None and slot[0] == dimension:
-                blocked_rows.setdefault(slot[1], []).append(slot[2])
+            for block_id, row in self.slots.get((person_id, dimension), ()):
+                blocked_rows.setdefault(block_id, []).append(row)
 
         for block_id, block in enumerate(self.blocks.get(dimension, ())):
             if cancel.is_set():
@@ -173,14 +183,13 @@ class FaceScorer:
             if matrix is not None and np is not None and query is not None:
                 scores = np.einsum("ij,j->i", matrix[: len(block.faces)], query, optimize=False)
                 scores[blocked_rows.get(block_id, [])] = -2.0
-                # Account for the maximum metadata bonus and float64 dot-product rounding.
-                cutoff = max(threshold, best_score - 0.04, float(scores.max()) - 0.04) - 2e-12
-                rows: Iterable[int] = (int(i) for i in np.flatnonzero(scores >= cutoff))
+                # Keep runners-up for the ambiguity check and account for dot-product rounding.
+                rows: Iterable[int] = (int(i) for i in np.flatnonzero(scores >= threshold - 2e-12))
             else:
                 rows = range(len(block.faces))
             for row in rows:
                 face = block.faces[row]
-                if face is None or face.person_id in excluded:
+                if face.person_id in excluded:
                     continue
                 raw = cosine(
                     vector,
@@ -188,9 +197,13 @@ class FaceScorer:
                 )
                 if raw < threshold:
                     continue
-                score = raw + context.bonus(face.context)
-                if score > best_score or (
-                    score == best_score and (best is None or face.id > best.id)
-                ):
-                    best, best_score = face, score
-        return best
+                score = raw + context.bonus(face.context), face.id
+                previous = candidates.get(face.person_id)
+                if previous is None or score > previous[:2]:
+                    candidates[face.person_id] = (*score, face)
+        leaders = nlargest(2, candidates.values(), key=lambda candidate: candidate[:2])
+        if not leaders or (
+            len(leaders) == 2 and leaders[0][0] - leaders[1][0] < self.ambiguity_margin
+        ):
+            return None
+        return leaders[0][2]

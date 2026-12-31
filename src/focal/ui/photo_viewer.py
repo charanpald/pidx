@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -28,6 +29,7 @@ from focal.core.jobs import Job
 from focal.database.store import Photo, Store
 from focal.ui.desktop_files import open_in_editor, reveal_in_file_manager
 from focal.ui.icons import ui_icon
+from focal.ui.person_name import PersonNameConflict
 from focal.ui.photo_properties import PhotoProperties
 from focal.ui.video_player import VideoPlayer
 
@@ -115,6 +117,7 @@ class PhotoViewer(QtWidgets.QWidget):
     backRequested = Signal()
     drained = Signal()
     personNameRequested = Signal(int, str)
+    transcriptRequested = Signal(int)
 
     def __init__(
         self,
@@ -127,16 +130,23 @@ class PhotoViewer(QtWidgets.QWidget):
         *,
         embedded: bool = False,
         face_service: FaceService | None = None,
+        transcripts_enabled: bool = False,
+        start_video_ms: int | None = None,
     ) -> None:
         """Bind filtered navigation and view controls to background original-image decoding."""
         super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Window)
         self.embedded = embedded
+        self.transcripts_enabled = transcripts_enabled
+        self.start_video_ms = start_video_ms
         self.face_service = face_service
         self.face_job: Job | None = None
         self.face_regions: list[FaceRegion] = []
+        self.person_editing_available = False
+        self.person_being_named: tuple[int, str] | None = None
         self.favorite_changes: dict[int, bool] = {}
         self.toolbar_icons: dict[QPushButton, str] = {}
         self.image_buttons: list[QPushButton] = []
+        self.video_controls = False
         self.video: VideoPlayer | None = None
         self.photos, self.position, self.store, self.pool = photos, position, store, pool
         self.browse = browse
@@ -161,6 +171,7 @@ class PhotoViewer(QtWidgets.QWidget):
         if embedded:
             self.back_button = QPushButton(ui_icon("back", self.palette()), "Back")
             self.toolbar_icons[self.back_button] = "back"
+            self.back_button.setAccessibleName("Back")
             self.back_button.setToolTip("Return to thumbnails (Escape)")
             self.back_button.clicked.connect(self.backRequested)
             toolbar.addWidget(self.back_button)
@@ -189,22 +200,47 @@ class PhotoViewer(QtWidgets.QWidget):
                 toolbar.addStretch(1)
             button = QPushButton(ui_icon(glyph, self.palette()), title)
             self.toolbar_icons[button] = glyph
+            button.setAccessibleName(title)
+            button.setToolTip(title)
             button.clicked.connect(callback)
             if glyph in ("fit", "actual", "rotate"):
                 self.image_buttons.append(button)
             toolbar.addWidget(button)
         self.fullscreen_button = QPushButton(ui_icon("fullscreen", self.palette()), "Full screen")
         self.toolbar_icons[self.fullscreen_button] = "fullscreen"
-        self.fullscreen_button.setToolTip("Toggle full screen (F11)")
+        self.fullscreen_button.setAccessibleName("Full screen")
+        self.fullscreen_button.setToolTip("Full screen (F11)")
         self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
         toolbar.addWidget(self.fullscreen_button)
         self.favorite_button = QPushButton(ui_icon("star", self.palette()), "Favorite")
         self.toolbar_icons[self.favorite_button] = "star"
+        self.favorite_button.setAccessibleName("Add favorite")
+        self.favorite_button.setToolTip("Add favorite")
         self.favorite_button.setEnabled(False)
         self.favorite_button.clicked.connect(self.favorite)
         toolbar.addStretch(1)
         toolbar.addWidget(self.favorite_button)
         layout.addWidget(self.toolbar_bar)
+        self.person_name_row = QtWidgets.QWidget()
+        name_layout = QHBoxLayout(self.person_name_row)
+        name_label = QLabel("Person name")
+        self.person_name = QLineEdit()
+        self.person_name.setAccessibleName("Person name")
+        self.person_name.setMaxLength(200)
+        name_label.setBuddy(self.person_name)
+        self.save_person_name_button = QPushButton("Save name")
+        self.save_person_name_button.clicked.connect(self.save_person_name)
+        self.person_name.returnPressed.connect(self.save_person_name)
+        cancel_name = QPushButton("Cancel")
+        cancel_name.clicked.connect(self.cancel_person_name)
+        name_layout.addWidget(name_label)
+        name_layout.addWidget(self.person_name, 1)
+        name_layout.addWidget(self.save_person_name_button)
+        name_layout.addWidget(cancel_name)
+        self.person_name_row.hide()
+        layout.addWidget(self.person_name_row)
+        self.name_conflict = PersonNameConflict()
+        layout.addWidget(self.name_conflict)
         layout.addWidget(self.canvas, 1)
         self.face_status: QLabel | None = None
         if self.face_service is not None:
@@ -226,9 +262,14 @@ class PhotoViewer(QtWidgets.QWidget):
 
     def update_fullscreen_button(self) -> None:
         """Reflect the fullscreen state of the window displaying this viewer."""
-        self.fullscreen_button.setText(
-            "Exit full screen" if self.window().isFullScreen() else "Full screen"
-        )
+        fullscreen = self.window().isFullScreen()
+        action = "Exit full screen" if fullscreen else "Full screen"
+        glyph = "fit" if fullscreen else "fullscreen"
+        self.toolbar_icons[self.fullscreen_button] = glyph
+        self.fullscreen_button.setIcon(ui_icon(glyph, self.palette()))
+        self.fullscreen_button.setAccessibleName(action)
+        self.fullscreen_button.setToolTip(f"{action} (F11)")
+        self.fullscreen_button.setText("" if self.video_controls else action)
 
     def changeEvent(self, event: QEvent) -> None:
         """Keep fullscreen feedback and painted toolbar icons in sync with the window."""
@@ -241,9 +282,11 @@ class PhotoViewer(QtWidgets.QWidget):
                 button.setIcon(ui_icon(glyph, self.palette(), accent=active, filled=active))
 
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
-        """Exit fullscreen on Escape, then return to the gallery on the next Escape."""
+        """Use Escape to dismiss a rename, exit fullscreen, or return to the gallery."""
         if event.key() == Qt.Key.Key_Escape:
-            if self.window().isFullScreen():
+            if self.person_being_named is not None or self.name_conflict.source_id is not None:
+                self.cancel_person_name()
+            elif self.window().isFullScreen():
                 self.toggle_fullscreen()
             elif self.embedded:
                 self.backRequested.emit()
@@ -261,16 +304,18 @@ class PhotoViewer(QtWidgets.QWidget):
         self.favorite_button.setProperty("active", favorite)
         self.favorite_button.style().unpolish(self.favorite_button)
         self.favorite_button.style().polish(self.favorite_button)
-        self.favorite_button.setAccessibleName("Remove favorite" if favorite else "Add favorite")
+        action = "Remove favorite" if favorite else "Add favorite"
+        self.favorite_button.setAccessibleName(action)
+        self.favorite_button.setToolTip(action)
 
     def load(self) -> None:
         """Decode the current filtered photo asynchronously and ignore obsolete results."""
+        self.cancel_person_name()
         if self.video is not None and self.video.isVisibleTo(self):
             self.video.clear()
             self.video.hide()
             self.canvas.show()
-        for button in self.image_buttons:
-            button.show()
+        self.set_video_controls(False)
         for old_job in self.decode_jobs:
             old_job.cancel.set()
         self.generation += 1
@@ -354,11 +399,26 @@ class PhotoViewer(QtWidgets.QWidget):
                 self.viewer_layout.indexOf(self.canvas) + 1, self.video, 1
             )
         self.canvas.hide()
-        for button in self.image_buttons:
-            button.hide()
+        self.set_video_controls(True)
         self.video.show()
-        self.video.open_video(Path(photo.path))
+        self.video.open_video(Path(photo.path), self.start_video_ms)
+        self.start_video_ms = None
         self.video.play_button.setFocus()
+
+    def set_video_controls(self, active: bool) -> None:
+        """Use icon-only shared controls for videos and restore photo controls on return."""
+        if self.video_controls == active:
+            return
+        self.video_controls = active
+        for button in self.image_buttons:
+            button.setVisible(not active)
+        if self.embedded:
+            glyph = "photos" if active else "back"
+            self.toolbar_icons[self.back_button] = glyph
+            self.back_button.setIcon(ui_icon(glyph, self.palette()))
+        for button in self.toolbar_icons:
+            label = "Favorite" if button is self.favorite_button else button.accessibleName()
+            button.setText("" if active else label)
 
     def video_menu(self, point: QPoint) -> None:
         """Show the catalog context menu at the pointer on the video output."""
@@ -422,6 +482,39 @@ class PhotoViewer(QtWidgets.QWidget):
         """Offer actions for the loaded photo and rename a face group when hit."""
         self.show_item_menu(self.canvas.viewport().mapToGlobal(point), self.canvas.face_at(point))
 
+    def set_person_editing_available(self, available: bool) -> None:
+        """Gate name saves and merge decisions while the face worker is busy."""
+        self.person_editing_available = available
+        self.save_person_name_button.setEnabled(available)
+        self.name_conflict.merge_button.setEnabled(available)
+
+    def edit_person_name(self, person_id: int, name: str) -> None:
+        """Open the viewer's inline name field for the group under the menu."""
+        if self.person_editing_available:
+            self.name_conflict.dismiss()
+            self.person_being_named = (person_id, name)
+            self.person_name.setText(name)
+            self.person_name_row.show()
+            self.person_name.setFocus()
+            self.person_name.selectAll()
+
+    def cancel_person_name(self) -> None:
+        """Clear pending edits and merge choices for the displayed photo."""
+        self.person_being_named = None
+        self.person_name_row.hide()
+        self.name_conflict.dismiss()
+
+    def save_person_name(self) -> None:
+        """Submit a changed name for the group captured when editing began."""
+        if self.person_being_named is None or not self.person_editing_available:
+            return
+        person_id, previous_name = self.person_being_named
+        name = self.person_name.text().strip()
+        if name:
+            self.cancel_person_name()
+            if name != previous_name:
+                self.personNameRequested.emit(person_id, name)
+
     def show_item_menu(self, global_position: QPoint, region: FaceRegion | None = None) -> None:
         """Expose the appropriate catalog and viewer actions at a global position."""
         photo = self.current
@@ -431,8 +524,8 @@ class PhotoViewer(QtWidgets.QWidget):
         if region is not None and region.face.person_id is not None:
             person_id, name = region.face.person_id, region.face.name
             menu.addAction(
-                "Change person name…", lambda: self.personNameRequested.emit(person_id, name)
-            )
+                "Change person name…", lambda: self.edit_person_name(person_id, name)
+            ).setEnabled(self.person_editing_available)
             menu.addSeparator()
         favorite = menu.addAction(
             "Remove favorite" if photo.favorite else "Add favorite", self.favorite
@@ -442,6 +535,8 @@ class PhotoViewer(QtWidgets.QWidget):
             "Copy file path", lambda: QtWidgets.QApplication.clipboard().setText(photo.path)
         )
         menu.addAction("File properties…", lambda: PhotoProperties(photo, self).open())
+        if self.transcripts_enabled and photo.is_video:
+            menu.addAction("Transcript…", lambda: self.transcriptRequested.emit(photo.id))
         if not photo.is_video:
             menu.addAction(
                 "Open in external editor…", lambda: open_in_editor(self, Path(photo.path))
@@ -454,7 +549,7 @@ class PhotoViewer(QtWidgets.QWidget):
             menu.addAction("Fit", self.fit)
             menu.addAction("1:1", self.actual_size)
             menu.addAction("Rotate view", self.rotate)
-        menu.addAction(self.fullscreen_button.text(), self.toggle_fullscreen)
+        menu.addAction(self.fullscreen_button.accessibleName(), self.toggle_fullscreen)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(global_position)
 
