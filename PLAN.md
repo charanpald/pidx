@@ -42,8 +42,8 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Paginated People gallery with recent, preferably frontal portrait crops sorted by group face count and inline
   renaming. Double-click a group to open a dedicated review page with face thumbnails sorted by
   descending capture date and correction controls. Right-click a group for group actions.
-- [x] Settings → People contains model setup, manual indexing and regrouping controls, and the saved
-  preference for showing ignored groups.
+- [x] Settings → AI Models contains face model setup, manual indexing and regrouping controls, and
+  the saved preference for showing ignored groups.
 - [x] Drag one People group onto another to merge after confirmation. When a name matches existing
   groups, choose the destination and confirm the merge inline.
 - [x] Hover over a face in the photo viewer to see its outline and name, or right-click to rename its group inline.
@@ -394,6 +394,8 @@ photo checks. Model preparation, face grouping and vector-index builds show acti
 - [x] Full-screen photo viewer with F11 and Escape support.
 - [x] Compact library section picker, with an optional sidebar and a saved layout preference.
 - [x] Settings dialog in the File menu with grouped controls and palette-aware styling.
+- [x] AI Models tab shows configured face, OpenCLIP and Whisper models and puts their setup controls
+  in one table.
 - [x] Settings → Appearance offers persistent System, Light and Dark themes.
 - [x] Right-click the open photo for favorite, file path and view controls, plus person renaming on a face.
 

@@ -309,11 +309,11 @@ class SearchView(QWidget):
                 self.cancel_job(self.index_job, resume=True)
         self.update_controls()
 
-    def settings(self) -> None:
+    def settings(self, *, parent: QWidget | None = None) -> None:
         """Open provider setup and serialize any accepted configuration changes."""
         root = self.service.assets.parent / "models"
         managers = tuple(CheckpointManager(root, preset) for preset in CLIP_CHECKPOINTS)
-        dialog = SemanticSettings(self.config, managers, self)
+        dialog = SemanticSettings(self.config, managers, parent or self)
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         config = dialog.config

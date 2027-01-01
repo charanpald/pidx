@@ -77,7 +77,7 @@ PERSON_DRAG_FORMAT = "application/x-pidx-person"
 
 
 class PersonNameDelegate(QStyledItemDelegate):
-    """Edit the name on its gallery card and leave the face count as display-only text."""
+    """Edit the person name on its gallery card."""
 
     renamed = Signal(int, str)
 
@@ -262,7 +262,7 @@ class PeopleView(QWidget):
         rename_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         self.people.currentRowChanged.connect(self.select_person)
         self.empty_groups = QLabel(
-            "No visible groups. Open Settings → People to find faces or show ignored groups."
+            "No visible groups. Open Settings → AI Models to find faces or show ignored groups."
         )
         self.empty_groups.setWordWrap(True)
         self.empty_groups.hide()
@@ -418,7 +418,7 @@ class PeopleView(QWidget):
         self.set_status(
             ""
             if config.enabled
-            else "Face recognition is disabled. Configure local models in Settings → People."
+            else "Face recognition is disabled. Configure local models in Settings → AI Models."
         )
         if config.enabled and self.dependencies_missing:
             self.set_status(
@@ -640,7 +640,7 @@ class PeopleView(QWidget):
                 for card, image in zip(self.people_records, images, strict=True):
                     suffix = " · Hidden" if card.hidden else ""
                     icon = fallback if image.isNull() else QIcon(QPixmap.fromImage(image))
-                    item = QListWidgetItem(icon, f"{card.name} ({card.count:,}){suffix}")
+                    item = QListWidgetItem(icon, f"{card.name}{suffix}")
                     item.setToolTip(
                         f"Person ID {card.id} · Double-click to open · Right-click for actions"
                         " · Drag onto a group to merge"

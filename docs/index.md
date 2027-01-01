@@ -55,7 +55,7 @@ cancel indexing, completed entries remain available.
 
 ## Play videos
 
-Use **Videos → Search transcripts… → Download Whisper setup** to install private copies of
+Use **Settings → AI Models → Download setup** in the Video transcription row to install private copies of
 FFmpeg and ffprobe, or make your distribution's `ffmpeg` and `ffprobe` available on `PATH`.
 Add or rescan folders to index MP4, MOV, M4V, MKV, WebM, AVI, and MPEG clips.
 Videos appear in the library and in **Videos**, with a play badge on their thumbnails.
@@ -67,7 +67,8 @@ audio output and follows changes to that device. Face and semantic indexing proc
 
 ### Search spoken words
 
-Select **Download Whisper setup** in the transcript or transcript search dialog. On desktop Linux
+Select **Download setup** in the Video transcription row under **Settings → AI Models**.
+The transcript and transcript search dialogs also offer **Download Whisper setup**. On desktop Linux
 x86-64 and ARM64, it downloads the multilingual Whisper Base model, the Whisper command and its
 libraries, and FFmpeg and ffprobe. pidx verifies their sizes and checksums before activating the
 setup. Files and upstream license notices stay in pidx's private data directory. The download is
@@ -76,7 +77,8 @@ The [offline Flatpak package](../packaging/README.md#flatpak-recipe--not-yet-run
 requires network access to be granted for downloads.
 
 You can also install [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and `ffmpeg` on `PATH`
-and choose your own local model under **Whisper model…**. This also works with manually provisioned
+and use **Choose local model** in Settings or **Whisper model…** in a video's transcript dialog.
+This also works with manually provisioned
 files on systems where automatic setup is unavailable, subject to the desktop sandbox's file access.
 
 Right-click a clip in **Videos** or in the player, choose **Transcript…**, then choose

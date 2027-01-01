@@ -76,12 +76,12 @@ See [performance measurements](docs/PERFORMANCE.md) for the synthetic 100,000-ro
 ## Face recognition
 
 Optional face-inference dependencies are installed with `.venv/bin/pip install -e '.[faces]'`.
-Open **Settings → People → Face settings**, choose **Buffalo L**, **Buffalo SC** or **Antelope v2**,
+Open **Settings → AI Models → Face settings**, choose **Buffalo L**, **Buffalo SC** or **Antelope v2**,
 acknowledge the weight license, and click **Download & use**, then **Save** to start indexing.
 A custom ONNX-file option remains available. No weights are
 bundled or downloaded automatically. Naming, merge/split, confirm/reject, ignore/restore and person
 photo filtering are available. **Minimum faces per person** defaults to
-three; smaller automatic groups can be reviewed using **Settings → People → Show ignored groups**.
+three; smaller automatic groups can be reviewed using **Settings → AI Models → Show ignored groups**.
 
 Follow the [model setup, licensing and correction guide](docs/FACES.md) before enabling recognition.
 Model licenses differ from the application's MIT license. Face matches can be wrong and require review.
@@ -89,7 +89,7 @@ Model licenses differ from the application's MIT license. Face matches can be wr
 ## Semantic search and tags
 
 Install CPU-only PyTorch first if desired, then `.venv/bin/pip install -e '.[semantic,vector]'`.
-Open **Search → Search & tag settings**, review the model card, explicitly **Download & use** the
+Open **Settings → AI Models → Search & tag settings**, review the model card, explicitly **Download & use** the
 OpenCLIP checkpoint (or select a matching local safetensors checkpoint), save and choose **Index library**.
 Search natural-language concepts and combine them with people, date, tag, favorite, camera and album
 filters. Metadata-only search needs no ML model. Missing FAISS uses a slower streaming fallback.

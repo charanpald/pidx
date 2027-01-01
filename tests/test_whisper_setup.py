@@ -10,13 +10,18 @@ from typing import Literal
 from urllib.request import Request
 
 import pytest
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 from pytestqt.qtbot import QtBot
 
 from focal.ai import whisper_setup
+from focal.ai.embeddings import SemanticConfig, save_semantic_config
+from focal.ai.models import FaceConfig, save_config
 from focal.ai.whisper_setup import SetupArtifact, WhisperSetup, extract_setup_archive
 from focal.core.media_tools import installed_whisper_model, media_executable, whisper_setup_root
 from focal.database.store import Store
 from focal.ui.main_window import MainWindow
+from focal.ui.settings_view import SettingsDialog
 
 
 class DownloadResponse(io.BytesIO):
@@ -205,3 +210,84 @@ def test_transcript_search_downloads_whisper_only_after_button_click(
     dialog.reject()
     qtbot.waitUntil(lambda: not window.busy())
     window.close()
+
+
+def test_ai_models_table_configures_whisper(
+    qtbot: QtBot,
+    tmp_path: Path,
+    synthetic_setup: tuple[WhisperSetup, dict[str, bytes], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Show all model entry points and configure Whisper without opening a video."""
+    # Arrange
+    setup, payloads, requests = synthetic_setup
+    model = tmp_path / "my-whisper.bin"
+    model.write_bytes(b"test model")
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    store = Store(tmp_path / "catalog")
+    save_config(store, FaceConfig(detector="det.onnx", recognizer="rec.onnx", preset="buffalo_l"))
+    save_semantic_config(
+        store, SemanticConfig(architecture="ViT-B-16", checkpoint="model.safetensors")
+    )
+    answers = iter([QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes])
+
+    def answer(
+        parent: QWidget,
+        title: str,
+        message: str,
+        buttons: QMessageBox.StandardButton,
+        default: QMessageBox.StandardButton,
+    ) -> QMessageBox.StandardButton:
+        """Decline automatic setup once before explicitly approving it."""
+        return next(answers)
+
+    def select(parent: QWidget, title: str, directory: str, file_filter: str) -> tuple[str, str]:
+        """Return a local synthetic model from the picker."""
+        return str(model), file_filter
+
+    monkeypatch.setattr("focal.ui.settings_view.WhisperSetup", lambda: setup)
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", select)
+    dialog = SettingsDialog(
+        store, tmp_path / "cache", lambda: False, lambda _: None, settings=settings
+    )
+    qtbot.addWidget(dialog)
+
+    # Act
+    dialog.show()
+    tab = next(i for i in range(dialog.tabs.count()) if dialog.tabs.tabText(i) == "AI Models")
+    dialog.tabs.setCurrentIndex(tab)
+    qtbot.waitUntil(lambda: not dialog.jobs)
+    dialog.whisper_download.click()
+    feature_items = [dialog.models.item(row, 0) for row in range(dialog.models.rowCount())]
+    whisper_item = dialog.models.item(2, 1)
+
+    # Assert
+    assert [item.text() for item in feature_items if item is not None] == [
+        "Face recognition",
+        "Search, tags, and Explore",
+        "Video transcription",
+    ]
+    assert dialog.face_settings.isVisible() and dialog.semantic_settings.isVisible()
+    assert dialog.face_model_item.text() == "Buffalo L · Disabled"
+    assert dialog.semantic_model_item.text() == "OpenCLIP ViT-B-16 · Disabled"
+    assert whisper_item is not None and whisper_item.text() == "Not configured"
+    assert not requests
+
+    # Act
+    dialog.whisper_download.click()
+    qtbot.waitUntil(lambda: not dialog.jobs)
+
+    # Assert
+    assert requests == list(payloads)
+    assert whisper_item.text() == "Whisper Base"
+
+    # Act
+    dialog.whisper_model.click()
+
+    # Assert
+    assert settings.value("whisper_model") == str(model)
+    assert whisper_item.text() == model.name
+
+    # Cleanup
+    dialog.reject()

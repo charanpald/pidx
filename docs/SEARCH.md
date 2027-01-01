@@ -26,7 +26,7 @@ available with lower throughput. Missing semantic dependencies disable model ind
 filters and user organization continue to work. CUDA needs an appropriately installed GPU PyTorch
 runtime; CPU is the default and CUDA has not been validated in this session.
 
-1. Open **Search → Search & tag settings** and select a model.
+1. Open **Settings → AI Models → Search & tag settings** and select a model. The same controls are available in Search and Explore.
 2. Review that model's linked card and acknowledge its terms.
 3. Click **Download & use**, then **Save**. Tags and image embeddings index in the background.
 

@@ -643,19 +643,33 @@ class MainWindow(QMainWindow):
         """Open advanced settings and apply accepted changes or a staged restore restart."""
         theme = str(self.settings.value("theme", "System"))
         dialog = SettingsDialog(
-            self.store, self.cache, self.busy, self.set_maintenance, self, theme=theme
+            self.store,
+            self.cache,
+            self.busy,
+            self.set_maintenance,
+            self,
+            theme=theme,
+            settings=self.settings,
         )
 
         def semantic_settings() -> None:
             """Open paired-encoder setup only after semantic work has settled."""
             if self.search_view.loaded_config and not self.search_view.jobs:
-                self.search_view.settings()
+                self.search_view.settings(parent=dialog)
             else:
                 QMessageBox.information(
                     dialog,
                     "Search is busy",
                     "Wait for search work to finish or cancel it before changing models.",
                 )
+
+        def refresh_face_model() -> None:
+            """Refresh the table after a saved face model change."""
+            dialog.set_face_model(self.people_view.config)
+
+        def refresh_semantic_model() -> None:
+            """Refresh the table after a saved search model change."""
+            dialog.set_semantic_model(self.search_view.config)
 
         dialog.folderRemoved.connect(self.folder_removed)
         dialog.faceSettingsRequested.connect(lambda: self.people_view.settings(dialog))
@@ -667,7 +681,11 @@ class MainWindow(QMainWindow):
         dialog.update_face_job_controls(*self.people_view.job_controls())
         dialog.face_status.setText(self.people_view.status.text())
         dialog.semanticSettingsRequested.connect(semantic_settings)
+        self.people_view.changed.connect(refresh_face_model)
+        self.search_view.configurationChanged.connect(refresh_semantic_model)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        self.people_view.changed.disconnect(refresh_face_model)
+        self.search_view.configurationChanged.disconnect(refresh_semantic_model)
         if dialog.restart:
             app = QApplication.instance()
             assert app is not None

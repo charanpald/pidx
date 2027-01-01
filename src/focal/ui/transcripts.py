@@ -27,6 +27,19 @@ from focal.services.transcripts import TranscriptLine, TranscriptService, transc
 PAGE_SIZE = 100
 
 
+def choose_whisper_model(parent: QWidget, settings: QSettings) -> str:
+    """Remember an explicitly selected local whisper.cpp model for all video tools."""
+    filename, _ = QFileDialog.getOpenFileName(
+        parent,
+        "Select local Whisper model",
+        str(settings.value("whisper_model", "", type=str) or ""),
+        "Whisper models (*.bin);;All files (*)",
+    )
+    if filename:
+        settings.setValue("whisper_model", filename)
+    return filename
+
+
 class TranscriptDialog(QDialog):
     """Display one video's transcript or search all saved video transcripts."""
 
@@ -218,14 +231,8 @@ class TranscriptDialog(QDialog):
 
     def choose_model(self) -> str:
         """Remember an explicitly selected local whisper.cpp model file."""
-        filename, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select local Whisper model",
-            str(self.settings.value("whisper_model", "", type=str) or ""),
-            "Whisper models (*.bin);;All files (*)",
-        )
+        filename = choose_whisper_model(self, self.settings)
         if filename:
-            self.settings.setValue("whisper_model", filename)
             self.status.setText(f"Whisper model selected: {Path(filename).name}")
         return filename
 

@@ -9,8 +9,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
-from PySide6.QtCore import Qt, QThreadPool, Signal
+from PySide6.QtCore import QSettings, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -19,29 +20,38 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from focal.ai.embeddings import SemanticConfig, load_semantic_config
+from focal.ai.model_catalog import CATALOG
+from focal.ai.models import FaceConfig, load_config
+from focal.ai.whisper_setup import WhisperSetup, setup_download_size
 from focal.core.cache import ThumbnailCache
 from focal.core.job_journal import JobJournal
 from focal.core.jobs import Job
+from focal.core.media_tools import installed_whisper_model
 from focal.core.settings import AppConfig, load_app_config, save_app_config
 from focal.database.store import BackgroundJob, Store
 from focal.services.backup import BackupService
 from focal.services.library import LibraryService
 from focal.ui.accessibility import label_controls
+from focal.ui.transcripts import choose_whisper_model
 
 
 class SettingsDialog(QDialog):
-    """Manage appearance, library watches, worker limits, caches, and local jobs."""
+    """Manage local models, library settings, appearance, and maintenance jobs."""
 
     folderRemoved = Signal(str, bool)
     faceSettingsRequested = Signal()
@@ -59,10 +69,12 @@ class SettingsDialog(QDialog):
         parent: QtWidgets.QWidget | None = None,
         *,
         theme: str = "System",
+        settings: QSettings | None = None,
     ) -> None:
         """Build advanced controls around injected busy/maintenance guards and local storage."""
         super().__init__(parent)
         self.store, self.cache, self.busy, self.maintenance = store, cache, busy, maintenance
+        self.settings = settings if settings is not None else QSettings("focal", "focal")
         self.config = AppConfig()
         self.photos_cleared = False
         self.restart = False
@@ -119,57 +131,9 @@ class SettingsDialog(QDialog):
         self.distance = QSpinBox()
         self.distance.setRange(0, 16)
         form.addRow("Similar-image Hamming distance", self.distance)
-        models = QGroupBox("Local AI models")
-        models_layout = QVBoxLayout(models)
-        general_layout.addWidget(models)
-        row = QHBoxLayout()
-        semantic = QPushButton("Search && tag settings…")
-        semantic.clicked.connect(self.semanticSettingsRequested.emit)
-        row.addWidget(semantic)
-        row.addStretch()
-        models_layout.addLayout(row)
-        note = QLabel(
-            "Model downloads require your approval. Face and semantic indexing run locally."
-        )
-        note.setWordWrap(True)
-        note.setProperty("settingsHint", True)
-        models_layout.addWidget(note)
         general_layout.addStretch()
         self.tabs.addTab(general, "Background")
-        people = QWidget()
-        people_layout = QVBoxLayout(people)
-        face_recognition = QGroupBox("Face recognition")
-        recognition_layout = QVBoxLayout(face_recognition)
-        self.face_settings = QPushButton("Face settings…")
-        self.face_settings.clicked.connect(self.faceSettingsRequested.emit)
-        recognition_layout.addWidget(self.face_settings, alignment=Qt.AlignmentFlag.AlignLeft)
-        row = QHBoxLayout()
-        self.find_faces = QPushButton("Find faces")
-        self.find_faces.clicked.connect(self.findFacesRequested.emit)
-        row.addWidget(self.find_faces)
-        self.regroup_faces = QPushButton("Regroup suggestions")
-        self.regroup_faces.clicked.connect(self.regroupFacesRequested.emit)
-        row.addWidget(self.regroup_faces)
-        self.cancel_faces = QPushButton("Cancel face indexing")
-        self.cancel_faces.clicked.connect(self.cancelFacesRequested.emit)
-        row.addWidget(self.cancel_faces)
-        row.addStretch()
-        recognition_layout.addLayout(row)
-        self.face_status = QLabel()
-        self.face_status.setWordWrap(True)
-        self.face_status.setProperty("settingsHint", True)
-        recognition_layout.addWidget(self.face_status)
-        people_layout.addWidget(face_recognition)
-        gallery = QGroupBox("People gallery")
-        gallery_layout = QVBoxLayout(gallery)
-        self.show_ignored_groups = QCheckBox("Show ignored groups")
-        self.show_ignored_groups.setToolTip(
-            "Include manually hidden people and groups below the minimum face count"
-        )
-        gallery_layout.addWidget(self.show_ignored_groups)
-        people_layout.addWidget(gallery)
-        people_layout.addStretch()
-        self.tabs.addTab(people, "People")
+        self.tabs.addTab(self.build_models_page(), "AI Models")
         self.update_face_job_controls(False, False, False, False)
         libraries = QWidget()
         library_layout = QVBoxLayout(libraries)
@@ -319,6 +283,156 @@ class SettingsDialog(QDialog):
         label_controls(self)
         self.reload()
 
+    def build_models_page(self) -> QWidget:
+        """Group local model setup and People controls on one settings page."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setSpacing(12)
+        self.face_settings = QPushButton("Face settings…")
+        self.face_settings.clicked.connect(self.faceSettingsRequested.emit)
+        self.semantic_settings = QPushButton("Search && tag settings…")
+        self.semantic_settings.setAccessibleName("Search and tag settings")
+        self.semantic_settings.clicked.connect(self.semanticSettingsRequested.emit)
+        self.whisper_model = QPushButton("Choose local model…")
+        self.whisper_model.clicked.connect(self.select_whisper_model)
+        self.whisper_download = QPushButton("Download setup…")
+        self.whisper_download.clicked.connect(self.download_whisper_setup)
+        download_size = setup_download_size()
+        self.whisper_download.setEnabled(download_size is not None)
+        self.whisper_download.setToolTip(
+            "Download Whisper Base and the tools needed for local transcription."
+            if download_size is not None
+            else "Automatic setup requires desktop Linux x86-64 or ARM64."
+        )
+
+        self.models = QTableWidget(3, 3)
+        self.models.setAccessibleName("Local AI models")
+        self.models.setHorizontalHeaderLabels(["Feature", "Configured model", "Setup"])
+        self.models.verticalHeader().hide()
+        self.models.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.models.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.models.setTabKeyNavigation(False)
+        self.models.setAlternatingRowColors(True)
+        self.models.setShowGrid(False)
+        header = self.models.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(False)
+        self.face_model_item = QTableWidgetItem("Loading…")
+        self.semantic_model_item = QTableWidgetItem("Loading…")
+        self.whisper_model_item = QTableWidgetItem("Loading…")
+        for index, (feature, model_item, buttons) in enumerate(
+            (
+                ("Face recognition", self.face_model_item, (self.face_settings,)),
+                ("Search, tags, and Explore", self.semantic_model_item, (self.semantic_settings,)),
+                (
+                    "Video transcription",
+                    self.whisper_model_item,
+                    (self.whisper_model, self.whisper_download),
+                ),
+            )
+        ):
+            self.models.setItem(index, 0, QTableWidgetItem(feature))
+            self.models.setItem(index, 1, model_item)
+            controls = QWidget()
+            actions = QVBoxLayout(controls)
+            actions.setContentsMargins(8, 7, 8, 7)
+            actions.setSpacing(4)
+            for button in buttons:
+                button.setAutoDefault(False)
+                actions.addWidget(button)
+            self.models.setCellWidget(index, 2, controls)
+        self.models.resizeRowsToContents()
+        self.models.setFixedHeight(
+            header.sizeHint().height() + self.models.verticalHeader().length() + 4
+        )
+        layout.addWidget(self.models)
+
+        people = QGroupBox("People")
+        people_layout = QVBoxLayout(people)
+        row = QHBoxLayout()
+        self.find_faces = QPushButton("Find faces")
+        self.find_faces.clicked.connect(self.findFacesRequested.emit)
+        row.addWidget(self.find_faces)
+        self.regroup_faces = QPushButton("Regroup suggestions")
+        self.regroup_faces.clicked.connect(self.regroupFacesRequested.emit)
+        row.addWidget(self.regroup_faces)
+        self.cancel_faces = QPushButton("Cancel face indexing")
+        self.cancel_faces.clicked.connect(self.cancelFacesRequested.emit)
+        row.addWidget(self.cancel_faces)
+        row.addStretch()
+        people_layout.addLayout(row)
+        self.show_ignored_groups = QCheckBox("Show ignored groups")
+        self.show_ignored_groups.setToolTip(
+            "Include manually hidden people and groups below the minimum face count"
+        )
+        people_layout.addWidget(self.show_ignored_groups)
+        self.face_status = QLabel()
+        self.face_status.setWordWrap(True)
+        self.face_status.setProperty("settingsHint", True)
+        people_layout.addWidget(self.face_status)
+        layout.addWidget(people)
+        layout.addStretch()
+        return page
+
+    def set_face_model(self, config: FaceConfig) -> None:
+        """Show the saved detector and recognizer as one face setup."""
+        preset = CATALOG.get(config.preset)
+        name = preset.title.partition(" · ")[0] if preset else "Custom ONNX"
+        if not (config.detector and config.recognizer):
+            name = "Not configured"
+        elif not config.enabled:
+            name += " · Disabled"
+        self.face_model_item.setText(name)
+
+    def set_semantic_model(self, config: SemanticConfig) -> None:
+        """Show the saved OpenCLIP architecture shared by semantic features."""
+        name = f"OpenCLIP {config.architecture}" if config.checkpoint else "Not configured"
+        if config.checkpoint and not config.enabled:
+            name += " · Disabled"
+        self.semantic_model_item.setText(name)
+
+    def select_whisper_model(self) -> None:
+        """Select local Whisper weights using the same preference as the video dialog."""
+        if filename := choose_whisper_model(self, self.settings):
+            self.whisper_model_item.setText(Path(filename).name)
+
+    def download_whisper_setup(self) -> None:
+        """Confirm and install the optional Whisper bundle with progress and cancellation."""
+        download_size = setup_download_size()
+        if self.jobs or download_size is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Download Whisper setup",
+            f"Download Whisper Base, whisper-cli, FFmpeg, and ffprobe "
+            f"({download_size / 1024**2:.0f} MiB)?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        manual = str(self.settings.value("whisper_model", "", type=str) or "")
+        self.status.setText("Preparing Whisper setup…")
+        setup = WhisperSetup()
+
+        def install(cancel: threading.Event, progress: Callable[[str], None]) -> str | None:
+            """Activate the local bundle and report the model transcription will use."""
+            if setup.install(cancel, progress) is None:
+                return None
+            return Path(manual).name if manual and Path(manual).is_file() else "Whisper Base"
+
+        def ready(model: str | None) -> None:
+            """Refresh the model row after the bundle has been activated."""
+            if model is not None:
+                self.whisper_model_item.setText(model)
+                self.status.setText("Whisper setup is ready.")
+
+        job = Job(install)
+        job.signals.result.connect(ready)
+        self.track(job)
+
     def update_face_job_controls(
         self, configure: bool, find: bool, regroup: bool, cancel: bool
     ) -> None:
@@ -372,17 +486,35 @@ class SettingsDialog(QDialog):
         """Load current records asynchronously and ignore obsolete view results."""
         if self.jobs:
             return
-        job = Job(
-            lambda cancel, progress: (
+        manual = str(self.settings.value("whisper_model", "", type=str) or "")
+
+        def read(
+            cancel: threading.Event, progress: Callable[[str], None]
+        ) -> tuple[AppConfig, list[str], list[BackgroundJob], FaceConfig, SemanticConfig, str]:
+            """Read the saved settings and resolve the local Whisper model off the GUI thread."""
+            if manual and Path(manual).is_file():
+                whisper = Path(manual).name
+            else:
+                whisper = "Whisper Base" if installed_whisper_model() else "Not configured"
+            return (
                 load_app_config(self.store),
                 self.store.folders(),
                 self.journal.history(),
+                load_config(self.store),
+                load_semantic_config(self.store),
+                whisper,
             )
-        )
 
-        def ready(result: tuple[AppConfig, list[str], list[BackgroundJob]]) -> None:
+        def ready(
+            result: tuple[
+                AppConfig, list[str], list[BackgroundJob], FaceConfig, SemanticConfig, str
+            ],
+        ) -> None:
             """Apply a completed worker result only to the current view generation."""
-            self.config, folders, self.history_rows = result
+            self.config, folders, self.history_rows, face, semantic, whisper = result
+            self.set_face_model(face)
+            self.set_semantic_model(semantic)
+            self.whisper_model_item.setText(whisper)
             cfg = self.config
             self.monitor.setChecked(cfg.monitoring)
             self.interval.setValue(cfg.reconcile_seconds)
@@ -402,6 +534,7 @@ class SettingsDialog(QDialog):
                 )
             self.status.clear()
 
+        job = Job(read)
         job.signals.result.connect(ready)
         self.track(job)
 

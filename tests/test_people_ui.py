@@ -157,8 +157,7 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     assert progress.label.text() == "Face indexing · Grouping faces"
     assert "Suggested" in view.faces.item(0).text()
     assert [view.people.item(i).text() for i in range(2)] == [
-        f"Person {card.id} ({count})"
-        for card, count in zip(view.people_records, (3, 2), strict=True)
+        f"Person {card.id}" for card in view.people_records
     ]
 
     assert view.people.isWrapping()
@@ -191,7 +190,7 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     qtbot.waitUntil(lambda: view.people.findChild(QLineEdit) is None)
 
     # Assert
-    assert view.people.item(0).text() == f"{view.people_records[0].name} (3)"
+    assert view.people.item(0).text() == view.people_records[0].name
     assert not view.mutations
 
     # Act
@@ -205,7 +204,7 @@ def test_people_pipeline_and_corrections_in_background(qtbot: QtBot, tmp_path: P
     )
     qtbot.waitUntil(lambda: not view.jobs)
     # Assert
-    assert view.people.item(0).text() == "Alice (3)"
+    assert view.people.item(0).text() == "Alice"
 
     # A second pass reuses the loaded provider and detection cache.
     # Act
@@ -522,7 +521,7 @@ def test_hide_person_preserves_corrections_and_can_be_undone(qtbot: QtBot, tmp_p
     photos_action = next(action for action in menu.actions() if action.text() == "View photos")
 
     # Assert
-    assert view.people.currentItem().text() == "Hidden identity (3) · Hidden"
+    assert view.people.currentItem().text() == "Hidden identity · Hidden"
     assert not photos_action.isEnabled()
     assert any(action.text() == "Restore person" for action in menu.actions())
 
@@ -558,10 +557,10 @@ def test_people_settings_save_hidden_group_review_preference(
     control_states: list[tuple[bool, bool, bool, bool]] = []
 
     def save_people_settings(dialog: SettingsDialog) -> int:
-        """Select the People tab and save its group review preference."""
+        """Select AI Models and save the People group review preference."""
         dialog.show()
         qtbot.waitUntil(lambda: not dialog.jobs)
-        index = next(i for i in range(dialog.tabs.count()) if dialog.tabs.tabText(i) == "People")
+        index = next(i for i in range(dialog.tabs.count()) if dialog.tabs.tabText(i) == "AI Models")
         dialog.tabs.setCurrentIndex(index)
         control_states.append(
             (
