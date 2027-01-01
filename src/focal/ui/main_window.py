@@ -649,7 +649,6 @@ class MainWindow(QMainWindow):
             self.set_maintenance,
             self,
             theme=theme,
-            settings=self.settings,
         )
 
         def semantic_settings() -> None:
@@ -1471,7 +1470,6 @@ class MainWindow(QMainWindow):
             return
         dialog = TranscriptDialog(
             self.transcript_service,
-            self.settings,
             lambda job, failed: self.run_task(job, on_error=failed),
             self,
             photo_id,

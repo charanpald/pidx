@@ -181,14 +181,14 @@ def test_presets_keep_separate_licenses_and_installations(
     qtbot.waitUntil(lambda: not dialog.jobs)
     default_model = dialog.selected_manager()
     dialog.ack.setChecked(True)
-    dialog.choice.setCurrentIndex(2)
+    dialog.choice.setCurrentIndex(len(managers) - 1)
     qtbot.waitUntil(lambda: not dialog.jobs)
 
     # Assert
     assert default_model is managers[0]
-    assert dialog.choice.count() == 4
-    assert dialog.architecture.currentText() == "ViT-L-14"
-    assert managers[2].artifact.license_url in dialog.license_link.text()
+    assert dialog.choice.count() == len(managers) + 1
+    assert dialog.architecture.currentText() == "ViT-H-14"
+    assert managers[-1].artifact.license_url in dialog.license_link.text()
     assert not dialog.ack.isChecked()
     assert not calls
 
@@ -200,10 +200,9 @@ def test_presets_keep_separate_licenses_and_installations(
 
     # Assert
     assert len(calls) == 1
-    assert dialog.config.checkpoint == str(managers[2].path)
-    assert managers[2].path.is_file()
-    assert not managers[0].path.exists()
-    assert not managers[1].path.exists()
+    assert dialog.config.checkpoint == str(managers[-1].path)
+    assert managers[-1].path.is_file()
+    assert all(not manager.path.exists() for manager in managers[:-1])
 
     # Arrange
     config = replace(SemanticConfig(), checkpoint=str(legacy.path), license_accepted=True)
@@ -213,7 +212,7 @@ def test_presets_keep_separate_licenses_and_installations(
     # Act
     qtbot.waitUntil(lambda: not legacy_dialog.jobs)
     selected_model = legacy_dialog.selected_manager()
-    legacy_dialog.choice.setCurrentIndex(3)
+    legacy_dialog.choice.setCurrentIndex(len(managers))
 
     # Assert
     assert selected_model is managers[1]

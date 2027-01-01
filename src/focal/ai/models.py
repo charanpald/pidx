@@ -15,13 +15,16 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from PIL import Image
 
+from focal.ai.model_catalog import ADAFACE_PRESET_ID
 from focal.database.store import Setting, Store
 
 if TYPE_CHECKING:
     import numpy as np
+    import onnxruntime as ort
     from numpy.typing import NDArray
 
 type FaceBox = tuple[float, float, float, float]
+DETECTOR_INPUT_SIZE = 640
 
 
 class CoverPose(IntEnum):
@@ -99,6 +102,7 @@ class FaceConfig:
     device: str = "CPU"
     preset: str = "custom"
     minimum_faces: int = 3
+    small_face_detection: bool = False
 
     def validate(self) -> None:
         """Reject configuration values outside supported ranges and required local-file constraints."""
@@ -138,6 +142,34 @@ def missing_dependencies() -> list[str]:
         for name in ("insightface", "onnxruntime", "cv2", "numpy")
         if importlib.util.find_spec(name) is None
     ]
+
+
+class AdaFaceEncoder:
+    """Encode an aligned BGR face with the local AdaFace IR-101 ONNX export."""
+
+    input_size = (112, 112)
+
+    def __init__(self, session: ort.InferenceSession) -> None:
+        """Bind the preset's single image input and embedding output."""
+        inputs, outputs = session.get_inputs(), session.get_outputs()
+        if len(inputs) != 1 or inputs[0].shape[1:] != [3, 112, 112] or len(outputs) != 1:
+            raise ValueError("AdaFace requires a 112 × 112 three-channel input and one output")
+        self.session = session
+        self.input_name = inputs[0].name
+        self.output_name = outputs[0].name
+
+    def get_feat(self, crop: NDArray[np.uint8]) -> NDArray[np.float32]:
+        """Normalize in BGR order and return the 512-dimensional embedding."""
+        import cv2
+        import numpy as np
+
+        blob = cv2.dnn.blobFromImage(
+            crop, 1.0 / 127.5, self.input_size, (127.5, 127.5, 127.5), swapRB=False
+        )
+        embedding = self.session.run([self.output_name], {self.input_name: blob})[0]
+        if not isinstance(embedding, np.ndarray) or embedding.shape != (1, 512):
+            raise ValueError("AdaFace returned an unexpected embedding shape")
+        return embedding
 
 
 class InsightFaceProvider:
@@ -187,28 +219,41 @@ class InsightFaceProvider:
                     digest.update(block)
             fingerprints.append(digest.hexdigest())
         version = importlib.metadata.version("insightface")
+        self.small_face_detection = config.small_face_detection
+        uses_adaface = config.preset == ADAFACE_PRESET_ID
+        fingerprint: list[object] = [
+            "focal-faces-v1",
+            version,
+            fingerprints,
+            config.detection_threshold,
+            DETECTOR_INPUT_SIZE,
+        ]
+        if self.small_face_detection:
+            fingerprint.append("overlapping-tiles-v1")
+        if uses_adaface:
+            fingerprint.append("adaface-bgr-v1")
         self.model_id = (
-            "insightface:"
-            + hashlib.sha256(
-                json.dumps(
-                    ["focal-faces-v1", version, fingerprints, config.detection_threshold, 640]
-                ).encode()
-            ).hexdigest()
+            "insightface:" + hashlib.sha256(json.dumps(fingerprint).encode()).hexdigest()
         )
         # Explicit .onnx filenames bypass InsightFace's model-name download path.
         self.detector = model_zoo.get_model(
             str(paths[0]), download=False, providers=providers, sess_options=options
         )
-        self.recognizer = model_zoo.get_model(
-            str(paths[1]), download=False, providers=providers, sess_options=options
-        )
-        if (
-            getattr(self.detector, "taskname", None) != "detection"
-            or getattr(self.recognizer, "taskname", None) != "recognition"
-        ):
-            raise ValueError(
-                "Select a supported InsightFace detector and ArcFace recognition model"
+        if getattr(self.detector, "taskname", None) != "detection":
+            raise ValueError("Select a supported InsightFace detector")
+        context = -1 if config.device == "CPU" else 0
+        if uses_adaface:
+            self.recognizer = AdaFaceEncoder(
+                ort.InferenceSession(str(paths[1]), sess_options=options, providers=providers)
             )
+        else:
+            recognizer = model_zoo.get_model(
+                str(paths[1]), download=False, providers=providers, sess_options=options
+            )
+            if getattr(recognizer, "taskname", None) != "recognition":
+                raise ValueError("Select a supported ArcFace recognition model")
+            recognizer.prepare(context)
+            self.recognizer = recognizer
         if config.device == "CUDA" and any(
             provider not in model.session.get_providers()
             for model in (self.detector, self.recognizer)
@@ -217,9 +262,11 @@ class InsightFaceProvider:
                 "CUDA was requested but could not initialize. Check the NVIDIA driver and "
                 "the CUDA and cuDNN versions required by ONNX Runtime."
             )
-        context = -1 if config.device == "CPU" else 0
-        self.detector.prepare(context, input_size=(640, 640), det_thresh=config.detection_threshold)
-        self.recognizer.prepare(context)
+        self.detector.prepare(
+            context,
+            input_size=(DETECTOR_INPUT_SIZE, DETECTOR_INPUT_SIZE),
+            det_thresh=config.detection_threshold,
+        )
 
     def detect(self, image: Image.Image) -> list[Detection]:
         """Return face boxes, aligned embeddings and pose estimates from local inference."""
@@ -249,11 +296,11 @@ class InsightFaceProvider:
         import numpy as np
 
         pixels = np.asarray(image.convert("RGB"), dtype=np.uint8)[:, :, ::-1].copy()
-        boxes, landmarks = self.detector.detect(pixels, max_num=0)
-        if len(boxes) and landmarks is None:
-            raise ValueError("Detector must provide five facial landmarks for alignment")
+        boxes, landmarks = self._detect_pixels(pixels)
+        if self.small_face_detection and max(image.size) > DETECTOR_INPUT_SIZE:
+            boxes, landmarks = self._detect_small_faces(pixels, boxes, landmarks)
         locations: list[tuple[FaceBox, float, NDArray[np.float32]]] = []
-        for box, points in zip(boxes, landmarks if landmarks is not None else [], strict=True):
+        for box, points in zip(boxes, landmarks, strict=True):
             normalized_box = (
                 float(box[0] / image.width),
                 float(box[1] / image.height),
@@ -262,3 +309,53 @@ class InsightFaceProvider:
             )
             locations.append((normalized_box, float(box[4]), points))
         return pixels, locations
+
+    def _detect_pixels(
+        self, pixels: NDArray[np.uint8]
+    ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        """Run one detector pass in the supplied image's pixel coordinate space."""
+        import numpy as np
+
+        boxes, landmarks = self.detector.detect(pixels, max_num=0)
+        if landmarks is None:
+            if len(boxes):
+                raise ValueError("Detector must provide five facial landmarks for alignment")
+            landmarks = np.empty((0, 5, 2), dtype=np.float32)
+        return boxes, landmarks
+
+    def _detect_small_faces(
+        self,
+        pixels: NDArray[np.uint8],
+        full_boxes: NDArray[np.float32],
+        full_landmarks: NDArray[np.float32],
+    ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        """Merge the full-image pass with up to four overlapping tiles before embedding faces."""
+        import numpy as np
+
+        height, width = pixels.shape[:2]
+        # Two tiles cover each large axis with roughly 20% overlap. Small axes need no split.
+        tile_width = math.ceil(width * 0.6) if width > DETECTOR_INPUT_SIZE else width
+        tile_height = math.ceil(height * 0.6) if height > DETECTOR_INPUT_SIZE else height
+        x_offsets = (0, width - tile_width) if tile_width < width else (0,)
+        y_offsets = (0, height - tile_height) if tile_height < height else (0,)
+        box_batches = [full_boxes]
+        landmark_batches = [full_landmarks]
+        for top in y_offsets:
+            for left in x_offsets:
+                bottom, right = top + tile_height, left + tile_width
+                boxes, landmarks = self._detect_pixels(pixels[top:bottom, left:right])
+                # A neighbouring tile or the full-image pass has context for these faces.
+                keep = (
+                    ((left == 0) | (boxes[:, 0] > 0))
+                    & ((top == 0) | (boxes[:, 1] > 0))
+                    & ((right == width) | (boxes[:, 2] < tile_width - 1))
+                    & ((bottom == height) | (boxes[:, 3] < tile_height - 1))
+                )
+                box_batches.append(
+                    boxes[keep] + np.array([left, top, left, top, 0], dtype=np.float32)
+                )
+                landmark_batches.append(landmarks[keep] + np.array([left, top], dtype=np.float32))
+        boxes = np.concatenate(box_batches)
+        landmarks = np.concatenate(landmark_batches)
+        indices = self.detector.nms(boxes)
+        return boxes[indices], landmarks[indices]

@@ -163,7 +163,7 @@ def test_confirmed_named_and_split_people_override_minimum(
 
 
 def test_legacy_settings_default_and_widget_persistence(qtbot: QtBot, tmp_path: Path) -> None:
-    """Verify legacy settings default and widget persistence."""
+    """Verify legacy defaults and persist face detection and grouping settings from the dialog."""
 
     # Arrange
     store = Store(tmp_path / "db")
@@ -175,6 +175,7 @@ def test_legacy_settings_default_and_widget_persistence(qtbot: QtBot, tmp_path: 
 
     # Assert
     assert observed_load_config_1.minimum_faces == 3
+    assert not observed_load_config_1.small_face_detection
 
     # Act
     config = replace(
@@ -187,9 +188,11 @@ def test_legacy_settings_default_and_widget_persistence(qtbot: QtBot, tmp_path: 
 
     # Assert
     assert dialog.minimum_faces.value() == 3
+    assert not dialog.small_face_detection.isChecked()
 
     # Arrange
     dialog.minimum_faces.setValue(5)
+    dialog.small_face_detection.setChecked(True)
     dialog.accept()
     save_config(store, dialog.config)
 
@@ -198,6 +201,7 @@ def test_legacy_settings_default_and_widget_persistence(qtbot: QtBot, tmp_path: 
 
     # Assert
     assert observed_load_config_2.minimum_faces == store.minimum_faces() == 5
+    assert observed_load_config_2.small_face_detection
 
 
 def test_show_ignored_groups_allows_review_and_confirmation(

@@ -270,7 +270,7 @@ class SearchView(QWidget):
             ready
             and not busy
             and bool(self.refinement_query)
-            and self.config.architecture != "ViT-L-14"
+            and self.config.architecture in {"ViT-B-16", "ViT-B-32"}
         )
         self.cancel_button.setEnabled(self.running is not None or self.search_job is not None)
         index_status = self.index_failure
@@ -616,7 +616,7 @@ class SearchView(QWidget):
             or not ids
             or self.jobs
             or self.closing
-            or self.config.architecture == "ViT-L-14"
+            or self.config.architecture not in {"ViT-B-16", "ViT-B-32"}
         ):
             return
         manager = CheckpointManager(self.service.assets.parent / "models", CLIP_VIT_L14)

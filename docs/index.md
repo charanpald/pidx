@@ -55,7 +55,7 @@ cancel indexing, completed entries remain available.
 
 ## Play videos
 
-Use **Settings → AI Models → Download setup** in the Video transcription row to install private copies of
+Use **Settings → AI Models → Whisper setup** in the Video transcription row to install private copies of
 FFmpeg and ffprobe, or make your distribution's `ffmpeg` and `ffprobe` available on `PATH`.
 Add or rescan folders to index MP4, MOV, M4V, MKV, WebM, AVI, and MPEG clips.
 Videos appear in the library and in **Videos**, with a play badge on their thumbnails.
@@ -67,23 +67,20 @@ audio output and follows changes to that device. Face and semantic indexing proc
 
 ### Search spoken words
 
-Select **Download setup** in the Video transcription row under **Settings → AI Models**.
-The transcript and transcript search dialogs also offer **Download Whisper setup**. On desktop Linux
-x86-64 and ARM64, it downloads the multilingual Whisper Base model, the Whisper command and its
-libraries, and FFmpeg and ffprobe. pidx verifies their sizes and checksums before activating the
-setup. Files and upstream license notices stay in pidx's private data directory. The download is
-about 205 MiB on x86-64 and 192 MiB on ARM64.
+Open **Whisper setup** in the Video transcription row under **Settings → AI Models**, or in a
+transcript dialog. Choose **Whisper Base** for lower CPU and memory use or
+[**Whisper Large v3 · XL**](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3.bin)
+for a larger multilingual model. A fresh install on desktop Linux x86-64 or ARM64 fetches the
+selected weights, whisper-cli, FFmpeg, and ffprobe. pidx verifies sizes and checksums before
+activation. A fresh install takes about 192–205 MiB for Base or 3 GiB for Large v3. Switching
+presets reuses installed tools and previously verified weights. Files and MIT/LGPL notices stay
+in pidx's private data directory.
 The [offline Flatpak package](../packaging/README.md#flatpak-recipe--not-yet-runtime-validated)
 requires network access to be granted for downloads.
 
-You can also install [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and `ffmpeg` on `PATH`
-and use **Choose local model** in Settings or **Whisper model…** in a video's transcript dialog.
-This also works with manually provisioned
-files on systems where automatic setup is unavailable, subject to the desktop sandbox's file access.
-
 Right-click a clip in **Videos** or in the player, choose **Transcript…**, then choose
-**Transcribe with Whisper**. If there is no downloaded or manually selected model, pidx asks for a
-local model file. The transcript shows timestamps and includes **Copy transcript** for the full text.
+**Transcribe with Whisper**. Transcription uses the active preset from Whisper setup.
+The transcript shows timestamps and includes **Copy transcript** for the full text.
 **Videos → Search transcripts…** searches across
 saved transcripts. Select a line and choose **Open at timestamp** to hear it in the original clip.
 Search matches literal text within each line, ignoring case. Automatic transcripts can contain errors.

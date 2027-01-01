@@ -22,21 +22,28 @@ people and manual corrections remain accessible. Some older InsightFace releases
 Python development headers; use a release compatible with your Python version. The implementation
 was exercised with InsightFace 2.1 and ONNX Runtime 1.32.0 on Python 3.14.9.
 
-Open **Settings → AI Models → Face settings** and choose one of the three presets:
+Open **Settings → AI Models → Face settings** and choose a preset:
 
-| Preset | Intended tradeoff | Pinned archive download |
+| Preset | Intended tradeoff | Verified download |
 | --- | --- | --- |
 | **Buffalo L · Recommended** | Standard starting point; SCRFD-10GF + ResNet50 | About 275 MiB |
 | **Buffalo SC · Small** | Compact detector/recognizer for lighter workloads; SCRFD-500MF + MobileFaceNet | About 14 MiB |
 | **Antelope v2 · Large** | Larger recognition network; SCRFD-10GF + ResNet100 | About 344 MiB |
+| **AdaFace IR-101 · XL** | SCRFD-10G + AdaFace IR-101 trained on WebFace12M, intended for matching across image qualities | About 265 MiB |
 
-These are three compatible choices, not a claim of universal accuracy ranking. Architecture/pack
-information comes from the [official model guide](https://github.com/deepinsight/insightface/blob/master/python-package/docs/model_zoo.md).
-Sizes and SHA-256 digests are pinned from the official [model-zoo release](https://github.com/deepinsight/insightface/releases/tag/model-zoo)
-metadata checked on 2026-11-21; download bytes differ from the unpacked model sizes in upstream tables.
+The Buffalo and Antelope packs are pinned to the
+[InsightFace model-zoo release](https://github.com/deepinsight/insightface/releases/tag/model-zoo).
 InsightFace reports stronger recognition results for Buffalo L than Buffalo SC on its model-zoo
-benchmarks. Antelope v2 uses a larger recognizer and is absent from that pack comparison. The
-[local model comparison](PERFORMANCE.md#local-model-comparison) reports CPU inference timings
+benchmarks. Antelope v2 uses a larger recognizer and is absent from that pack comparison.
+The AdaFace authors report a 97.66% true accept rate at a 0.01% false accept rate on IJB-C for
+AdaFace IR-101 WebFace12M. That measures face verification under their evaluation protocol. pidx
+has not benchmarked its accuracy against Antelope v2 on a photo library.
+[AdaFace benchmarks](https://github.com/mk-minchul/AdaFace#mixed-quality-scenario-ijbb-ijbc-dataset)
+
+The new preset uses two independently pinned ONNX files from the
+[UniFace export](https://huggingface.co/yakhyo/uniface-weights/tree/ec6221554255eb07731c5428e599b7f21dc169ec).
+pidx aligns each face with the detector's five landmarks and keeps the encoder's required BGR input.
+The [local model comparison](PERFORMANCE.md#local-model-comparison) reports CPU inference timings
 for Buffalo L and Antelope v2.
 
 1. Select a preset and review the displayed weight-license terms.
@@ -44,8 +51,8 @@ for Buffalo L and Antelope v2.
 3. Wait for verification/installation, then click **Save**. Face recognition is enabled by the use action.
 4. Face indexing starts automatically after saving, on startup and after successful imports or rescans.
 
-Downloads occur only after the explicit button click. They contact GitHub and its release-asset
-servers to request public weights; photos, metadata and face embeddings are never sent. After
+Downloads occur only after the explicit button click. They contact GitHub or Hugging Face
+and their release-asset servers for weights. Photos, metadata and face embeddings stay on your device. After
 installation, models work offline and the dialog verifies/reuses local files without a network check.
 **Cancel download** or closing the dialog cancels setup; cancellation may wait for a current network
 read (15-second timeout). Partial downloads are discarded and retried from the start, not resumed.
@@ -58,11 +65,11 @@ Checksums pin a known release; a changed upstream asset requires a catalog updat
 trusting replacement bytes. Synthetic tests exercise downloads/cancellation/repair without real weights.
 Full production-weight downloads have not been exercised in this development session.
 
-**Weight licenses differ from the source-code license.** InsightFace's source is MIT; its upstream
-pretrained weights are restricted to non-commercial research. Do not infer permission for personal,
-production or commercial use from the source license. Check the exact terms and obtain separate
-permission or appropriately licensed weights for your intended use. pidx bundles no weights and
-grants no rights to third-party models. All three presets display this restriction before download.
+**Weight licenses.** The InsightFace packs and the SCRFD detector in the AdaFace preset are
+available for non-commercial research. The AdaFace authors make the model available for
+non-commercial research and direct users to Michigan State University for commercial licensing.
+pidx displays the applicable weight terms before download.
+[AdaFace weight terms](https://github.com/mk-minchul/AdaFace#license)
 
 For other licensed models, choose **Custom · Use my own ONNX files**. Select absolute paths to a
 five-landmark InsightFace-compatible detector and ArcFace recognizer, record the source/license terms,
@@ -75,6 +82,12 @@ Explicit local filenames are passed to the inference adapter even for downloaded
 disabled. Loading, inference and grouping run in one background worker and reuse the loaded provider.
 Missing/incompatible dependencies/models produce a recoverable error without stopping browsing.
 Disabling recognition releases the provider after the operation and retains people/corrections.
+
+Turn on **Small-face detection (slower)** in **Advanced settings** to look for distant faces and
+faces in group photos. pidx checks the full image and up to four overlapping regions, merging
+repeated detections before recognition. It uses the selected local detector and recognizer. Changing
+this setting starts a fresh detection version. pidx archives the previous detections and corrections,
+and switching back restores that version as photos are reprocessed.
 
 For NVIDIA acceleration, use a working NVIDIA driver and a GPU build of ONNX Runtime with
 matching CUDA and cuDNN libraries. The `faces` extra installs CPU ONNX Runtime by default.

@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
-from PySide6.QtCore import QSettings, Qt, QThreadPool, Signal
+from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -41,13 +41,13 @@ from focal.ai.whisper_setup import WhisperSetup, setup_download_size
 from focal.core.cache import ThumbnailCache
 from focal.core.job_journal import JobJournal
 from focal.core.jobs import Job
-from focal.core.media_tools import installed_whisper_model
+from focal.core.media_tools import WHISPER_MODEL_LABELS, installed_whisper_model
 from focal.core.settings import AppConfig, load_app_config, save_app_config
 from focal.database.store import BackgroundJob, Store
 from focal.services.backup import BackupService
 from focal.services.library import LibraryService
 from focal.ui.accessibility import label_controls
-from focal.ui.transcripts import choose_whisper_model
+from focal.ui.transcripts import choose_whisper_preset
 
 
 class SettingsDialog(QDialog):
@@ -69,12 +69,10 @@ class SettingsDialog(QDialog):
         parent: QtWidgets.QWidget | None = None,
         *,
         theme: str = "System",
-        settings: QSettings | None = None,
     ) -> None:
         """Build advanced controls around injected busy/maintenance guards and local storage."""
         super().__init__(parent)
         self.store, self.cache, self.busy, self.maintenance = store, cache, busy, maintenance
-        self.settings = settings if settings is not None else QSettings("focal", "focal")
         self.config = AppConfig()
         self.photos_cleared = False
         self.restart = False
@@ -293,14 +291,12 @@ class SettingsDialog(QDialog):
         self.semantic_settings = QPushButton("Search && tag settings…")
         self.semantic_settings.setAccessibleName("Search and tag settings")
         self.semantic_settings.clicked.connect(self.semanticSettingsRequested.emit)
-        self.whisper_model = QPushButton("Choose local model…")
-        self.whisper_model.clicked.connect(self.select_whisper_model)
-        self.whisper_download = QPushButton("Download setup…")
+        self.whisper_download = QPushButton("Whisper setup…")
         self.whisper_download.clicked.connect(self.download_whisper_setup)
         download_size = setup_download_size()
         self.whisper_download.setEnabled(download_size is not None)
         self.whisper_download.setToolTip(
-            "Download Whisper Base and the tools needed for local transcription."
+            "Choose Whisper Base or Large v3 and download any missing files."
             if download_size is not None
             else "Automatic setup requires desktop Linux x86-64 or ARM64."
         )
@@ -322,15 +318,11 @@ class SettingsDialog(QDialog):
         self.face_model_item = QTableWidgetItem("Loading…")
         self.semantic_model_item = QTableWidgetItem("Loading…")
         self.whisper_model_item = QTableWidgetItem("Loading…")
-        for index, (feature, model_item, buttons) in enumerate(
+        for index, (feature, model_item, button) in enumerate(
             (
-                ("Face recognition", self.face_model_item, (self.face_settings,)),
-                ("Search, tags, and Explore", self.semantic_model_item, (self.semantic_settings,)),
-                (
-                    "Video transcription",
-                    self.whisper_model_item,
-                    (self.whisper_model, self.whisper_download),
-                ),
+                ("Face recognition", self.face_model_item, self.face_settings),
+                ("Search, tags, and Explore", self.semantic_model_item, self.semantic_settings),
+                ("Video transcription", self.whisper_model_item, self.whisper_download),
             )
         ):
             self.models.setItem(index, 0, QTableWidgetItem(feature))
@@ -338,10 +330,8 @@ class SettingsDialog(QDialog):
             controls = QWidget()
             actions = QVBoxLayout(controls)
             actions.setContentsMargins(8, 7, 8, 7)
-            actions.setSpacing(4)
-            for button in buttons:
-                button.setAutoDefault(False)
-                actions.addWidget(button)
+            button.setAutoDefault(False)
+            actions.addWidget(button)
             self.models.setCellWidget(index, 2, controls)
         self.models.resizeRowsToContents()
         self.models.setFixedHeight(
@@ -393,43 +383,23 @@ class SettingsDialog(QDialog):
             name += " · Disabled"
         self.semantic_model_item.setText(name)
 
-    def select_whisper_model(self) -> None:
-        """Select local Whisper weights using the same preference as the video dialog."""
-        if filename := choose_whisper_model(self, self.settings):
-            self.whisper_model_item.setText(Path(filename).name)
-
     def download_whisper_setup(self) -> None:
-        """Confirm and install the optional Whisper bundle with progress and cancellation."""
-        download_size = setup_download_size()
-        if self.jobs or download_size is None:
+        """Choose and activate a managed Whisper preset with progress and cancellation."""
+        if self.jobs:
             return
-        answer = QMessageBox.question(
-            self,
-            "Download Whisper setup",
-            f"Download Whisper Base, whisper-cli, FFmpeg, and ffprobe "
-            f"({download_size / 1024**2:.0f} MiB)?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+        filename = choose_whisper_preset(self)
+        if filename is None:
             return
-        manual = str(self.settings.value("whisper_model", "", type=str) or "")
         self.status.setText("Preparing Whisper setup…")
         setup = WhisperSetup()
 
-        def install(cancel: threading.Event, progress: Callable[[str], None]) -> str | None:
-            """Activate the local bundle and report the model transcription will use."""
-            if setup.install(cancel, progress) is None:
-                return None
-            return Path(manual).name if manual and Path(manual).is_file() else "Whisper Base"
-
-        def ready(model: str | None) -> None:
+        def ready(model: Path | None) -> None:
             """Refresh the model row after the bundle has been activated."""
             if model is not None:
-                self.whisper_model_item.setText(model)
+                self.whisper_model_item.setText(WHISPER_MODEL_LABELS[model.name])
                 self.status.setText("Whisper setup is ready.")
 
-        job = Job(install)
+        job = Job(lambda cancel, progress: setup.install(cancel, progress, filename))
         job.signals.result.connect(ready)
         self.track(job)
 
@@ -486,16 +456,13 @@ class SettingsDialog(QDialog):
         """Load current records asynchronously and ignore obsolete view results."""
         if self.jobs:
             return
-        manual = str(self.settings.value("whisper_model", "", type=str) or "")
 
         def read(
             cancel: threading.Event, progress: Callable[[str], None]
         ) -> tuple[AppConfig, list[str], list[BackgroundJob], FaceConfig, SemanticConfig, str]:
             """Read the saved settings and resolve the local Whisper model off the GUI thread."""
-            if manual and Path(manual).is_file():
-                whisper = Path(manual).name
-            else:
-                whisper = "Whisper Base" if installed_whisper_model() else "Not configured"
+            model = installed_whisper_model()
+            whisper = WHISPER_MODEL_LABELS[model.name] if model else "Not configured"
             return (
                 load_app_config(self.store),
                 self.store.folders(),

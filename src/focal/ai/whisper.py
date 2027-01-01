@@ -77,7 +77,7 @@ def transcribe_video(
     """Extract the first local audio track and run multilingual Whisper without downloads."""
     ffmpeg, whisper = media_executable("ffmpeg"), media_executable("whisper-cli")
     if ffmpeg is None or whisper is None:
-        raise OSError("Use Download Whisper setup, or install ffmpeg and whisper-cli on PATH.")
+        raise OSError("Open Whisper setup to install or repair the transcription tools.")
     with TemporaryDirectory(prefix="pidx-transcript-") as directory:
         audio = Path(directory) / "audio.wav"
         output = Path(directory) / "transcript"
@@ -112,7 +112,7 @@ def transcribe_video(
         if not run_local_tool(
             (whisper, "-m", str(model), "-f", str(audio), "-l", "auto", "-oj", "-of", str(output)),
             cancel,
-            "Whisper could not transcribe this clip. Check that the model is a whisper.cpp model.",
+            "Whisper could not transcribe this clip with the active preset.",
         ):
             return None
         return read_whisper_segments(output.with_suffix(".json"))

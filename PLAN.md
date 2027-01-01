@@ -52,6 +52,7 @@ Physical Wayland/X11 rendering and 100k real-photo performance still need manual
 - [x] Person-filtered virtual photo browsing.
 - [x] Reversible person-level hiding with a review path and preserved face assignments.
 - [x] Optional enable/disable, similarity/detection thresholds, background progress and cancellation.
+- [x] Optional small-face detection checks up to four overlapping regions in addition to the full image.
 - [x] Automatic face processing after folder scans while enabled; reuse of the loaded provider.
 - [x] Incremental grouping during detection and live updates in People, using the normal minimum group size.
 - [x] `0003_faces` migration preserves existing photos/favorites; tests exercise a real phase-1-only schema.
@@ -85,7 +86,7 @@ local model, then presents the results for batch review.
 ## Phase 3 — semantic search: implemented
 
 - [x] Replaceable paired OpenCLIP encoders with strict local safetensors loading and normalized vectors.
-- [x] Optional CPU/CUDA configuration, explicit license record and three pinned opt-in LAION checkpoint downloads, with ViT-B/16 the default for new setups.
+- [x] Optional CPU/CUDA configuration, explicit license record and four pinned opt-in LAION checkpoint downloads, including ViT-H/14 XL. ViT-B/16 is the default for new setups.
 - [x] Checksum/model-versioned external image embeddings, incremental indexing, cancellation and retry.
 - [x] Persistent FAISS cosine search with generation manifests, staged publication and automatic recovery.
 - [x] Exact streaming fallback when FAISS is absent; at most one resident vector model space.
@@ -202,7 +203,8 @@ and [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for reproducible commands and mea
 
 ## Face-model preset picker
 
-- [x] Three compatible choices: Buffalo L (recommended), Buffalo SC (small) and Antelope v2 (large).
+- [x] Four compatible choices: Buffalo L, Buffalo SC, Antelope v2, and AdaFace IR-101 XL.
+- [x] AdaFace XL uses a pinned SCRFD ONNX detector and a local BGR AdaFace ONNX recognizer.
 - [x] Preset descriptions, archive sizes, upstream terms and per-selection license acknowledgement.
 - [x] Explicit background HTTPS download, progress/cancel, SHA-256 pinning, bounded selective ZIP
   extraction, cross-process installation lock and verified replacement of corrupt installations.
@@ -416,9 +418,9 @@ Resume AI indexing can process them on demand.
   bounded thumbnails, and browse them in the Videos sidebar section.
 - [x] Play videos on click, with pause, seek, mute, and saved volume controls in the Qt Multimedia viewer.
 - [x] Use the current system audio output during playback and grant the Flatpak audio socket.
-- [x] Explicit local Whisper transcription with user-selected weights, timestamped transcripts,
+- [x] Explicit local Whisper transcription with managed Base and Large v3 presets, timestamped transcripts,
   and spoken phrase search across saved video transcripts.
-- [x] An explicit, cancellable download of pinned Whisper Base, whisper-cli, FFmpeg, and ffprobe
+- [x] Explicit, cancellable downloads of pinned Whisper weights, whisper-cli, FFmpeg, and ffprobe
   for desktop Linux x86-64 and ARM64, with private staging and atomic activation.
 - [x] Browse document images in Documents. Manual inclusion and exclusion are catalog
   tag decisions. Optional local semantic indexing classifies likely documents against

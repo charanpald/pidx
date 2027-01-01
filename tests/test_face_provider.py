@@ -10,6 +10,7 @@ from typing import Any, NoReturn
 import pytest
 from PIL import Image
 
+from focal.ai.model_catalog import ADAFACE_PRESET_ID
 from focal.ai.models import CoverPose, FaceConfig, InsightFaceProvider, estimate_cover_pose
 
 
@@ -111,3 +112,57 @@ def test_explicit_local_onnx_models_without_network(
     assert (
         InsightFaceProvider(replace(config, detection_threshold=0.6)).model_id != provider.model_id
     )
+
+    # Arrange
+    detail_provider = InsightFaceProvider(replace(config, small_face_detection=True))
+    group_photo = Image.new("RGB", (1280, 1280))
+
+    # Act
+    standard_group = provider.detect(group_photo)
+    detailed_group = detail_provider.detect(group_photo)
+    detailed_poses = detail_provider.detect_cover_poses(group_photo)
+    small_image_faces = detail_provider.detect(image)
+    overlapping_passes = detail_provider.detect(Image.new("RGB", (640, 641)))
+
+    # Assert
+    assert detail_provider.model_id != provider.model_id
+    assert small_image_faces == faces
+    assert len(standard_group) == 1 and len(detailed_group) == 5
+    assert len(overlapping_passes) == 2
+    assert standard_group[0] in detailed_group
+    assert [(face.box, face.cover_pose) for face in detailed_group] == detailed_poses
+    centers = {
+        tuple(round((box[i] + box[i + 2]) / 2, 2) for i in (0, 1)) for box, _ in detailed_poses
+    }
+    assert centers == {(0.5, 0.5), (0.3, 0.3), (0.7, 0.3), (0.3, 0.7), (0.7, 0.7)}
+
+    # Arrange
+    color_model = tmp_path / "bgr-test.onnx"
+    graph = helper.make_graph(
+        [
+            helper.make_node("ReduceMean", ["image"], ["colors"], axes=[2, 3], keepdims=0),
+            helper.make_node("Gather", ["colors", "channels"], ["embedding"], axis=1),
+        ],
+        "synthetic-bgr-embedding",
+        [helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 3, 112, 112])],
+        [helper.make_tensor_value_info("embedding", TensorProto.FLOAT, [1, 512])],
+        [numpy_helper.from_array(np.array([0, 1, 2] + [0] * 509), name="channels")],
+    )
+    value = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    value.ir_version = 8
+    onnx.save(value, color_model)
+    color_image = Image.new("RGB", (640, 640), (30, 120, 240))
+    adaface_config = replace(config, recognizer=str(color_model))
+
+    # Act
+    adaface = InsightFaceProvider(replace(adaface_config, preset=ADAFACE_PRESET_ID))
+    adaface_faces = adaface.detect(color_image)
+    arcface = InsightFaceProvider(adaface_config)
+
+    # Assert
+    assert len(adaface_faces) == 1
+    assert len(adaface_faces[0].embedding) == 512
+    assert adaface_faces[0].embedding[:3] == pytest.approx(
+        tuple((channel - 127.5) / 127.5 for channel in (240, 120, 30)), abs=1e-4
+    )
+    assert adaface.model_id != arcface.model_id

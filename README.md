@@ -76,7 +76,8 @@ See [performance measurements](docs/PERFORMANCE.md) for the synthetic 100,000-ro
 ## Face recognition
 
 Optional face-inference dependencies are installed with `.venv/bin/pip install -e '.[faces]'`.
-Open **Settings → AI Models → Face settings**, choose **Buffalo L**, **Buffalo SC** or **Antelope v2**,
+Open **Settings → AI Models → Face settings**, choose **Buffalo L**, **Buffalo SC**, **Antelope v2**,
+or **AdaFace IR-101 · XL** for matching across image qualities,
 acknowledge the weight license, and click **Download & use**, then **Save** to start indexing.
 A custom ONNX-file option remains available. No weights are
 bundled or downloaded automatically. Naming, merge/split, confirm/reject, ignore/restore and person

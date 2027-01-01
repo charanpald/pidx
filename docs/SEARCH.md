@@ -35,6 +35,7 @@ runtime; CPU is the default and CUDA has not been validated in this session.
 | [ViT-B/16 · Balanced](https://huggingface.co/laion/CLIP-ViT-B-16-laion2B-s34B-b88K) | 571 MiB | Default for new setups. A finer image patch grid than ViT-B/32 while keeping a similar checkpoint size. |
 | [ViT-B/32 · Fast](https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K) | 577 MiB | Lower compute cost. Existing setups and installations keep this preset if already selected. |
 | [ViT-L/14 · Large](https://huggingface.co/laion/CLIP-ViT-L-14-laion2B-s32B-b82K) | 1,631 MiB | Higher compute and memory requirements. LAION reports a stronger ImageNet result, which measures image classification. |
+| [ViT-H/14 · XL](https://huggingface.co/laion/CLIP-ViT-H-14-laion2B-s32B-b79K) | 3,762 MiB | Highest compute and memory requirements of these presets. LAION reports 78.0% zero-shot ImageNet top-1 accuracy. |
 
 All three are LAION-2B checkpoints and their cards declare MIT and describe usage limitations.
 These models suggest labels for the whole image. Results depend on the vocabulary, threshold,
@@ -49,7 +50,7 @@ or incorrect downloads are discarded and never activated. Cancellation can wait 
 (up to the 15-second timeout). Installed checkpoints are verified and reused offline.
 
 For another appropriately licensed checkpoint, choose **Custom local checkpoint**, select a native
-OpenCLIP architecture (`ViT-B-32`, `ViT-B-16`, `ViT-L-14`) and its matching `.safetensors` state dictionary,
+OpenCLIP architecture (`ViT-B-32`, `ViT-B-16`, `ViT-L-14`, `ViT-H-14`) and its matching `.safetensors` state dictionary,
 then record/acknowledge its source and license. Custom weights must match the native GELU architecture,
 bundled CLIP BPE tokenizer and standard OpenAI mean/std, bicubic shortest-side resize and center crop.
 QuickGELU, Hugging Face Transformers state dictionaries and other preprocessing/tokenizer variants are

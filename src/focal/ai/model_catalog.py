@@ -31,11 +31,22 @@ LICENSE_NOTICE = (
 )
 BLOCK = 256 * 1024
 MAX_MODEL_BYTES = 512 * 1024 * 1024
+ADAFACE_PRESET_ID = "adaface_ir101"
+
+
+@dataclass(frozen=True)
+class ModelFile:
+    """Describe one independently pinned ONNX download for a face preset."""
+
+    filename: str
+    url: str
+    size: int
+    sha256: str
 
 
 @dataclass(frozen=True)
 class ModelPreset:
-    """Describe pinned archive provenance, expected assets, and weight-license information."""
+    """Describe pinned downloads, expected assets, and weight-license information."""
 
     id: str
     title: str
@@ -44,6 +55,10 @@ class ModelPreset:
     sha256: str
     detector: str
     recognizer: str
+    files: tuple[ModelFile, ...] = ()
+    license_notice: str = LICENSE_NOTICE
+    license_url: str = MODEL_GUIDE
+    detector_license_url: str = ""
 
     @property
     def url(self) -> str:
@@ -52,8 +67,14 @@ class ModelPreset:
 
     @property
     def size_label(self) -> str:
-        """Format the pinned model archive size for the license acknowledgement UI."""
-        return f"{self.archive_size / 1024**2:.0f} MiB"
+        """Format the total pinned download size for the license acknowledgement UI."""
+        size = sum(file.size for file in self.files) if self.files else self.archive_size
+        return f"{size / 1024**2:.0f} MiB"
+
+
+UNIFACE_RELEASE = (
+    "https://huggingface.co/yakhyo/uniface-weights/resolve/ec6221554255eb07731c5428e599b7f21dc169ec"
+)
 
 
 # Official model-zoo release digests/sizes checked on 2026-11-21. No ranking claim is made.
@@ -87,6 +108,37 @@ PRESETS = (
         "8e182f14fc6e80b3bfa375b33eb6cff7ee05d8ef7633e738d1c89021dcf0c5c5",
         "scrfd_10g_bnkps.onnx",
         "glintr100.onnx",
+    ),
+    ModelPreset(
+        ADAFACE_PRESET_ID,
+        "AdaFace IR-101 · XL",
+        "SCRFD-10G detector + AdaFace IR-101 recognizer trained on WebFace12M. "
+        "AdaFace is designed for recognition across different image qualities.",
+        0,
+        "",
+        "scrfd_10g_kps.onnx",
+        "adaface_ir_101.onnx",
+        files=(
+            ModelFile(
+                "scrfd_10g_kps.onnx",
+                f"{UNIFACE_RELEASE}/scrfd_10g_kps.onnx",
+                16944947,
+                "479027021e80ac9d99ec8dd55ad0acf474d019a5550a9aef40d433e22a269e9b",
+            ),
+            ModelFile(
+                "adaface_ir_101.onnx",
+                f"{UNIFACE_RELEASE}/adaface_ir_101.onnx",
+                260704652,
+                "f2eb07d03de0af560a82e1214df799fec5e09375d43521e2868f9dc387e5a43e",
+            ),
+        ),
+        license_notice=(
+            "The AdaFace and SCRFD weights are available for non-commercial research. "
+            "Commercial use of AdaFace requires a license from Michigan State University. "
+            "Review both sets of terms and confirm your intended use is permitted."
+        ),
+        license_url="https://github.com/mk-minchul/AdaFace#license",
+        detector_license_url="https://huggingface.co/yakhyo/uniface-weights",
     ),
 )
 CATALOG = {preset.id: preset for preset in PRESETS}
@@ -203,17 +255,26 @@ class ModelManager:
             if manifest_path.is_symlink() or manifest_path.stat().st_size > 65536:
                 return None
             manifest = json.loads(manifest_path.read_text())
-            if manifest["archive_sha256"] != preset.sha256 or manifest["preset"] != preset.id:
+            if manifest["preset"] != preset.id:
+                return None
+            hashes = manifest["files"]
+            pinned_files = {file.filename: file for file in preset.files}
+            if preset.files:
+                if hashes != {name: file.sha256 for name, file in pinned_files.items()}:
+                    return None
+            elif manifest["archive_sha256"] != preset.sha256:
                 return None
             for filename in (preset.detector, preset.recognizer):
                 path = directory / filename
+                pinned = pinned_files.get(filename)
                 if (
                     path.is_symlink()
                     or not stat.S_ISREG(path.stat().st_mode)
                     or not 0 < path.stat().st_size <= MAX_MODEL_BYTES
+                    or (pinned is not None and path.stat().st_size != pinned.size)
                 ):
                     return None
-                if file_digest(path, cancel) != manifest["files"][filename]:
+                if file_digest(path, cancel) != hashes[filename]:
                     return None
             return InstalledModel(
                 preset.id, directory / preset.detector, directory / preset.recognizer
@@ -264,23 +325,42 @@ class ModelManager:
         """Perform the locked preset installation and atomically activate verified assets."""
         with tempfile.TemporaryDirectory(prefix=f".{preset.id}-", dir=self.root) as temporary:
             staging = Path(temporary)
-            archive = staging / "model.zip"
-            received = download_payload(
-                preset.url, archive, preset.archive_size, preset.sha256, cancel, report, self.opener
-            )
-            report(DownloadProgress("Verifying and unpacking", received, preset.archive_size))
             package = staging / "package"
             package.mkdir(mode=0o700)
-            hashes = self._extract(preset, archive, package, cancel)
-            (package / "LICENSE.txt").write_text(f"{LICENSE_NOTICE}\n\nSource: {MODEL_GUIDE}\n")
+            provenance: dict[str, str | list[str]]
+            if preset.files:
+                received = sum(file.size for file in preset.files)
+                hashes = self._download_files(preset.files, package, cancel, report)
+                provenance = {"sources": [file.url for file in preset.files]}
+            else:
+                archive = staging / "model.zip"
+                received = download_payload(
+                    preset.url,
+                    archive,
+                    preset.archive_size,
+                    preset.sha256,
+                    cancel,
+                    report,
+                    self.opener,
+                )
+                report(DownloadProgress("Verifying and unpacking", received, preset.archive_size))
+                hashes = self._extract(preset, archive, package, cancel)
+                provenance = {"archive_sha256": preset.sha256, "source": preset.url}
+            (package / "LICENSE.txt").write_text(
+                f"{preset.license_notice}\n\nSource: {preset.license_url}\n"
+                + (
+                    f"Detector terms: {preset.detector_license_url}\n"
+                    if preset.detector_license_url
+                    else ""
+                )
+            )
             (package / "installation.json").write_text(
                 json.dumps(
                     dict(
                         preset=preset.id,
-                        archive_sha256=preset.sha256,
-                        source=preset.url,
                         files=hashes,
-                        license_notice=LICENSE_NOTICE,
+                        license_notice=preset.license_notice,
+                        **provenance,
                     ),
                     indent=2,
                 )
@@ -298,10 +378,34 @@ class ModelManager:
                 if previous.exists():
                     previous.rename(destination)
                 raise
-            report(DownloadProgress("Installed", received, preset.archive_size))
+            report(DownloadProgress("Installed", received, received))
             return InstalledModel(
                 preset.id, destination / preset.detector, destination / preset.recognizer
             )
+
+    def _download_files(
+        self,
+        files: tuple[ModelFile, ...],
+        destination: Path,
+        cancel: threading.Event,
+        report: Callable[[DownloadProgress], None],
+    ) -> dict[str, str]:
+        """Stage each pinned ONNX file and report cumulative bytes across the preset."""
+        total = sum(file.size for file in files)
+        completed = 0
+        for file in files:
+
+            def progress(update: DownloadProgress, offset: int = completed) -> None:
+                """Report the absolute byte position for the active download."""
+                report(DownloadProgress(update.stage, offset + update.received, total))
+
+            _check_cancel(cancel)
+            path = destination / file.filename
+            completed += download_payload(
+                file.url, path, file.size, file.sha256, cancel, progress, self.opener
+            )
+            path.chmod(0o600)
+        return {file.filename: file.sha256 for file in files}
 
     @staticmethod
     def _extract(
@@ -394,7 +498,17 @@ CLIP_VIT_L14 = CheckpointArtifact(
     image_mean=(0.5, 0.5, 0.5),
     image_std=(0.5, 0.5, 0.5),
 )
-CLIP_CHECKPOINTS = (CLIP_VIT_B16, CLIP_CHECKPOINT, CLIP_VIT_L14)
+CLIP_VIT_H14 = CheckpointArtifact(
+    "clip-vith14-laion2b",
+    "https://huggingface.co/laion/CLIP-ViT-H-14-laion2B-s32B-b79K/resolve/"
+    "1c2b8495b28150b8a4922ee1c8edee224c284c0c/open_clip_model.safetensors",
+    3944517836,
+    "0084e75319a50ad85ef45377bad5bc38f2f58824459eb690048d51c9f8863be5",
+    "ViT-H-14",
+    "https://huggingface.co/laion/CLIP-ViT-H-14-laion2B-s32B-b79K",
+    "ViT-H/14 · XL",
+)
+CLIP_CHECKPOINTS = (CLIP_VIT_B16, CLIP_CHECKPOINT, CLIP_VIT_L14, CLIP_VIT_H14)
 
 
 class CheckpointManager:

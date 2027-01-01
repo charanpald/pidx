@@ -15,7 +15,13 @@ from uuid import uuid4
 
 from focal.ai.model_catalog import DownloadProgress, HTTPSRedirects, download_payload, file_digest
 from focal.ai.whisper import run_local_tool
-from focal.core.media_tools import MEDIA_EXECUTABLES, WHISPER_MODEL, whisper_setup_root
+from focal.core.media_tools import (
+    MEDIA_EXECUTABLES,
+    WHISPER_LARGE_MODEL,
+    WHISPER_MODEL,
+    WHISPER_MODEL_LABELS,
+    whisper_setup_root,
+)
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,12 @@ MODEL = SetupArtifact(
     "0b364b566045a405be7225ee1e415a073e04da77/ggml-base.bin",
     147951465,
     "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+)
+LARGE_MODEL = SetupArtifact(
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/"
+    "5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3.bin",
+    3095033483,
+    "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
 )
 PACKAGES = {
     "x86_64": (
@@ -67,12 +79,17 @@ PACKAGES = {
 }
 
 
-def setup_download_size() -> int | None:
-    """Return the full download size on supported desktop Linux platforms."""
+def model_artifact(filename: str) -> SetupArtifact:
+    """Resolve a managed weight filename to its pinned upstream artifact."""
+    return {WHISPER_MODEL: MODEL, WHISPER_LARGE_MODEL: LARGE_MODEL}[filename]
+
+
+def setup_download_size(filename: str = WHISPER_MODEL) -> int | None:
+    """Return the maximum setup download in bytes on supported platforms."""
     packages = PACKAGES.get(platform.machine())
     if platform.system() != "Linux" or packages is None:
         return None
-    return MODEL.size + sum(package.size for package in packages)
+    return model_artifact(filename).size + sum(package.size for package in packages)
 
 
 def extract_setup_archive(
@@ -140,9 +157,14 @@ class WhisperSetup:
         self.root = root if root is not None else whisper_setup_root()
         self.opener = opener or build_opener(HTTPSRedirects()).open
 
-    def install(self, cancel: threading.Event, progress: Callable[[str], None]) -> Path | None:
-        """Reuse or activate a full setup, returning its default model path on success."""
-        if setup_download_size() is None:
+    def install(
+        self,
+        cancel: threading.Event,
+        progress: Callable[[str], None],
+        filename: str = WHISPER_MODEL,
+    ) -> Path | None:
+        """Verify and activate the selected managed weights, reusing installed tools."""
+        if setup_download_size(filename) is None:
             raise OSError("Automatic setup is available on desktop Linux x86-64 and ARM64.")
         try:
             if cancel.is_set():
@@ -158,17 +180,10 @@ class WhisperSetup:
                         cancel.wait(0.1)
                         continue
                     current = self.root / "current"
-                    model = current / WHISPER_MODEL
                     progress("Checking installed Whisper files…")
-                    if (
-                        model.is_file()
-                        and model.stat().st_size == MODEL.size
-                        and all((current / path).is_file() for path in MEDIA_EXECUTABLES.values())
-                        and file_digest(model, cancel) == MODEL.sha256
-                        and self._check_tools(current, cancel)
-                    ):
-                        return model.resolve()
-                    return self._install(cancel, progress)
+                    if self._check_tools(current, cancel):
+                        return self._activate_weights(current.resolve(), filename, cancel, progress)
+                    return self._install(filename, cancel, progress)
         except CancelledError:
             return None
         return None
@@ -187,39 +202,85 @@ class WhisperSetup:
                 return False
         return True
 
-    def _install(self, cancel: threading.Event, progress: Callable[[str], None]) -> Path | None:
+    def _activate_weights(
+        self,
+        directory: Path,
+        filename: str,
+        cancel: threading.Event,
+        progress: Callable[[str], None],
+    ) -> Path | None:
+        """Reuse or download verified weights alongside tools before swapping the active link."""
+        artifact = model_artifact(filename)
+        model = directory / filename
+        with tempfile.TemporaryDirectory(prefix=".whisper-", dir=self.root) as work:
+            staging = Path(work)
+            if not (
+                model.is_file()
+                and not model.is_symlink()
+                and model.stat().st_size == artifact.size
+                and file_digest(model, cancel) == artifact.sha256
+            ):
+                staged_model = staging / filename
+                self._download(
+                    artifact, staged_model, WHISPER_MODEL_LABELS[filename], cancel, progress
+                )
+                if cancel.is_set():
+                    return None
+                notice = staging / "model-source.txt"
+                notice.write_text(
+                    f"{WHISPER_MODEL_LABELS[filename]} (MIT): {artifact.url}\n", encoding="utf-8"
+                )
+                notice.replace(directory / f"{filename}.source.txt")
+                staged_model.replace(model)
+            selected = staging / "active-model"
+            selected.symlink_to(filename)
+            if cancel.is_set():
+                return None
+            selected.replace(directory / "active-model")
+        return model
+
+    def _download(
+        self,
+        artifact: SetupArtifact,
+        destination: Path,
+        title: str,
+        cancel: threading.Event,
+        progress: Callable[[str], None],
+    ) -> None:
+        """Download one pinned payload and forward byte progress to the worker UI."""
+
+        def report(update: DownloadProgress) -> None:
+            """Report bytes received as MiB for this payload."""
+            progress(
+                f"Downloading {title} · {update.received / 1024**2:.0f} of {update.total / 1024**2:.0f} MiB"
+            )
+
+        download_payload(
+            artifact.url, destination, artifact.size, artifact.sha256, cancel, report, self.opener
+        )
+
+    def _install(
+        self, filename: str, cancel: threading.Event, progress: Callable[[str], None]
+    ) -> Path | None:
         """Verify release payloads and publish a complete generation with one pointer swap."""
         whisper, ffmpeg = PACKAGES[platform.machine()]
+        model = model_artifact(filename)
+        model_label = WHISPER_MODEL_LABELS[filename]
         with tempfile.TemporaryDirectory(prefix=".whisper-", dir=self.root) as work:
             staging = Path(work)
             ready = staging / "ready"
             ready.mkdir(mode=0o700)
             for artifact, title, package in (
-                (MODEL, "Whisper Base model", ""),
+                (model, model_label, ""),
                 (whisper, "Whisper tools", "whisper"),
                 (ffmpeg, "FFmpeg tools", "ffmpeg"),
             ):
                 if cancel.is_set():
                     return None
                 destination = (
-                    staging / artifact.url.rsplit("/", 1)[1] if package else ready / WHISPER_MODEL
+                    staging / artifact.url.rsplit("/", 1)[1] if package else ready / filename
                 )
-
-                def report(update: DownloadProgress, label: str = title) -> None:
-                    """Forward byte progress for the current synchronous release download."""
-                    progress(
-                        f"Downloading {label} · {update.received / 1024**2:.0f} of {update.total / 1024**2:.0f} MiB"
-                    )
-
-                download_payload(
-                    artifact.url,
-                    destination,
-                    artifact.size,
-                    artifact.sha256,
-                    cancel,
-                    report,
-                    self.opener,
-                )
+                self._download(artifact, destination, title, cancel, progress)
                 if package and not cancel.is_set():
                     progress(f"Preparing {title}…")
                     extract_setup_archive(destination, ready, package, cancel)
@@ -232,14 +293,15 @@ class WhisperSetup:
                 return None
             if not runnable:
                 raise OSError(
-                    "The downloaded tools could not run on this system. Use system-installed tools if available."
+                    "The downloaded Whisper or FFmpeg tools could not run on this system."
                 )
             (ready / "SOURCES.txt").write_text(
-                f"Whisper Base (MIT): {MODEL.url}\nWhisper.cpp (MIT): {whisper.url}\n"
+                f"{model_label} (MIT): {model.url}\nWhisper.cpp (MIT): {whisper.url}\n"
                 f"FFmpeg (LGPL build): {ffmpeg.url}\n"
                 "Upstream source: https://github.com/FFmpeg/FFmpeg/tree/945159fc5b\n",
                 encoding="utf-8",
             )
+            (ready / "active-model").symlink_to(filename)
             generation = self.root / f"setup-{uuid4().hex}"
             pending = staging / "current"
             pending.symlink_to(generation.name, target_is_directory=True)
@@ -251,4 +313,4 @@ class WhisperSetup:
             except OSError:
                 shutil.rmtree(generation)
                 raise
-            return generation / WHISPER_MODEL
+            return generation / filename

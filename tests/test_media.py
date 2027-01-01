@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 from pytestqt.qtbot import QtBot
 from test_core import dataset
 
+from focal.core.media_tools import WHISPER_LARGE_MODEL, whisper_setup_root
 from focal.core.scanner import scan
 from focal.core.search import SearchFilters
 from focal.core.thumbnails import load_thumbnail
@@ -222,10 +223,11 @@ def test_video_import_viewer_and_thumbnail_recovery(
     assert all(button.isVisible() and button.text() for button in mixed_viewer.image_buttons)
 
     # Arrange
-    model = tmp_path / "test-model.bin"
+    current = whisper_setup_root() / "current"
+    current.mkdir(parents=True)
+    model = current / WHISPER_LARGE_MODEL
     model.write_bytes(b"injected model")
-    settings = QSettings(str(tmp_path / "transcript.ini"), QSettings.Format.IniFormat)
-    settings.setValue("whisper_model", str(model))
+    (current / "active-model").symlink_to(model.name)
 
     whisper = tmp_path / "whisper-cli"
     whisper.write_text(
@@ -250,7 +252,6 @@ def test_video_import_viewer_and_thumbnail_recovery(
     window.open_transcripts(video.id)
     transcript = window.transcript_dialog
     assert transcript is not None
-    transcript.settings = settings
     transcript.transcribe_button.click()
     qtbot.waitUntil(lambda: transcript.results.count() == 2 and not transcript.jobs)
     transcript.copy_button.click()

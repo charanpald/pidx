@@ -7,6 +7,11 @@ from pathlib import Path
 from focal.core.paths import xdg_location
 
 WHISPER_MODEL = "ggml-base.bin"
+WHISPER_LARGE_MODEL = "ggml-large-v3.bin"
+WHISPER_MODEL_LABELS = {
+    WHISPER_MODEL: "Whisper Base",
+    WHISPER_LARGE_MODEL: "Whisper Large v3 · XL",
+}
 MEDIA_EXECUTABLES = {
     "whisper-cli": Path("whisper/whisper-cli"),
     "ffmpeg": Path("ffmpeg/bin/ffmpeg"),
@@ -28,6 +33,18 @@ def media_executable(name: str) -> str | None:
 
 
 def installed_whisper_model() -> Path | None:
-    """Return the default model only if a complete setup has published it locally."""
-    model = whisper_setup_root() / "current" / WHISPER_MODEL
-    return model.resolve() if model.is_file() else None
+    """Resolve the active managed weights, with Base as the default for older setups."""
+    try:
+        generation = (whisper_setup_root() / "current").resolve(strict=True)
+    except OSError:
+        return None
+    try:
+        filename = (generation / "active-model").readlink().as_posix()
+    except FileNotFoundError:
+        filename = WHISPER_MODEL
+    except OSError:
+        return None
+    if filename not in WHISPER_MODEL_LABELS:
+        return None
+    model = generation / filename
+    return model if model.is_file() and not model.is_symlink() else None

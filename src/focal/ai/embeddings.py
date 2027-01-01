@@ -16,7 +16,7 @@ from focal.ai.clustering import normalize
 from focal.ai.model_catalog import CLIP_CHECKPOINTS
 from focal.database.store import Setting, Store
 
-ARCHITECTURES = ("ViT-B-32", "ViT-B-16", "ViT-L-14")
+ARCHITECTURES = tuple(artifact.architecture for artifact in CLIP_CHECKPOINTS)
 DEFAULT_VOCABULARY = (
     "Beach",
     "Mountain",

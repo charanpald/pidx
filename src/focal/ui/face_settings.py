@@ -33,7 +33,6 @@ from PySide6.QtWidgets import (
 
 from focal.ai.model_catalog import (
     CATALOG,
-    LICENSE_NOTICE,
     MODEL_GUIDE,
     PRESETS,
     DownloadProgress,
@@ -175,6 +174,13 @@ class FaceSettings(QDialog):
         self.detection.setSingleStep(0.05)
         self.detection.setValue(config.detection_threshold)
         advanced_form.addRow("Detection confidence", self.detection)
+        self.small_face_detection = QCheckBox("Small-face detection (slower)")
+        self.small_face_detection.setChecked(config.small_face_detection)
+        self.small_face_detection.setToolTip(
+            "Check overlapping regions for distant faces in large photos. "
+            "Changing this option reindexes faces and archives the previous detections."
+        )
+        advanced_form.addRow(self.small_face_detection)
         self.detector.textEdited.connect(lambda _: self.license_ack.setChecked(False))
         self.recognizer.textEdited.connect(lambda _: self.license_ack.setChecked(False))
         self.license_ack.toggled.connect(self.update_controls)
@@ -223,14 +229,18 @@ class FaceSettings(QDialog):
             self.status.setText("Choose existing local ONNX files. No download is required.")
         else:
             preset = CATALOG[choice]
-            self.description.setText(
-                f"{preset.description}\nDownload: {preset.size_label} from GitHub / InsightFace."
+            self.description.setText(f"{preset.description}\nDownload size: {preset.size_label}.")
+            detector_terms = (
+                f' <a href="{preset.detector_license_url}">Detector terms</a>'
+                if preset.detector_license_url
+                else ""
             )
             self.license_label.setText(
-                f'{LICENSE_NOTICE} <a href="{MODEL_GUIDE}">Read upstream terms</a>'
+                f'{preset.license_notice} <a href="{preset.license_url}">Read upstream terms</a>'
+                f"{detector_terms}"
             )
             self.license_note.setText(
-                f"InsightFace {preset.id}; non-commercial research only; {MODEL_GUIDE}"
+                f"{preset.id}; {preset.license_notice} {preset.license_url} {preset.detector_license_url}".strip()
             )
             self.detector.clear()
             self.recognizer.clear()
@@ -421,6 +431,7 @@ class FaceSettings(QDialog):
             device=self.device.currentText(),
             preset=self.selector.currentData(),
             minimum_faces=self.minimum_faces.value(),
+            small_face_detection=self.small_face_detection.isChecked(),
         )
         super().accept()
 

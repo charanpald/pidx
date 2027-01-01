@@ -10,15 +10,20 @@ from typing import Literal
 from urllib.request import Request
 
 import pytest
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
+from PySide6.QtWidgets import QInputDialog, QWidget
 from pytestqt.qtbot import QtBot
 
 from focal.ai import whisper_setup
 from focal.ai.embeddings import SemanticConfig, save_semantic_config
 from focal.ai.models import FaceConfig, save_config
 from focal.ai.whisper_setup import SetupArtifact, WhisperSetup, extract_setup_archive
-from focal.core.media_tools import installed_whisper_model, media_executable, whisper_setup_root
+from focal.core.media_tools import (
+    WHISPER_LARGE_MODEL,
+    WHISPER_MODEL,
+    installed_whisper_model,
+    media_executable,
+    whisper_setup_root,
+)
 from focal.database.store import Store
 from focal.ui.main_window import MainWindow
 from focal.ui.settings_view import SettingsDialog
@@ -105,10 +110,13 @@ def test_setup_activates_verified_tools_and_reuses_them(
 
     # Act
     model = setup.install(threading.Event(), lambda _: None)
+    assert model is not None
+    (model.parent / "active-model").unlink()
+    legacy = installed_whisper_model()
     reused = setup.install(threading.Event(), lambda _: None)
 
     # Assert
-    assert model is not None and model == reused == installed_whisper_model()
+    assert model == legacy == reused == installed_whisper_model()
     assert model.read_bytes() == payloads[next(iter(payloads))]
     assert requests == list(payloads)
     assert media_executable("whisper-cli") == str(model.parent / "whisper/whisper-cli")
@@ -184,6 +192,7 @@ def test_transcript_search_downloads_whisper_only_after_button_click(
     # Arrange
     setup, payloads, requests = synthetic_setup
     monkeypatch.setenv("FLATPAK_ID", "com.visualstudio.code")
+    monkeypatch.setattr("focal.ui.transcripts.choose_whisper_preset", lambda _: WHISPER_MODEL)
     window = MainWindow(Store(tmp_path / "catalog"), tmp_path / "cache")
     qtbot.addWidget(window)
     window.show()
@@ -221,36 +230,40 @@ def test_ai_models_table_configures_whisper(
     """Show all model entry points and configure Whisper without opening a video."""
     # Arrange
     setup, payloads, requests = synthetic_setup
-    model = tmp_path / "my-whisper.bin"
-    model.write_bytes(b"test model")
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    base_requests = list(payloads)
+    large_url = f"https://example.test/whisper/{WHISPER_LARGE_MODEL}"
+    large = b"generated XL model"
+    payloads[large_url] = large
+    monkeypatch.setattr(
+        whisper_setup,
+        "LARGE_MODEL",
+        SetupArtifact(large_url, len(large), hashlib.sha256(large).hexdigest()),
+    )
     store = Store(tmp_path / "catalog")
     save_config(store, FaceConfig(detector="det.onnx", recognizer="rec.onnx", preset="buffalo_l"))
     save_semantic_config(
         store, SemanticConfig(architecture="ViT-B-16", checkpoint="model.safetensors")
     )
-    answers = iter([QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes])
+    answers = iter([None, 0, 1, 0])
 
     def answer(
         parent: QWidget,
         title: str,
-        message: str,
-        buttons: QMessageBox.StandardButton,
-        default: QMessageBox.StandardButton,
-    ) -> QMessageBox.StandardButton:
-        """Decline automatic setup once before explicitly approving it."""
-        return next(answers)
-
-    def select(parent: QWidget, title: str, directory: str, file_filter: str) -> tuple[str, str]:
-        """Return a local synthetic model from the picker."""
-        return str(model), file_filter
+        label: str,
+        items: list[str],
+        current: int,
+        *,
+        editable: bool,
+    ) -> tuple[str, bool]:
+        """Cancel once, then choose Base, XL, and Base again from fixed presets."""
+        assert not editable and len(items) == 2
+        assert "Base" in items[0] and "Large v3" in items[1]
+        choice = next(answers)
+        return ("", False) if choice is None else (items[choice], True)
 
     monkeypatch.setattr("focal.ui.settings_view.WhisperSetup", lambda: setup)
-    monkeypatch.setattr(QMessageBox, "question", answer)
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", select)
-    dialog = SettingsDialog(
-        store, tmp_path / "cache", lambda: False, lambda _: None, settings=settings
-    )
+    monkeypatch.setattr(QInputDialog, "getItem", answer)
+    dialog = SettingsDialog(store, tmp_path / "cache", lambda: False, lambda _: None)
     qtbot.addWidget(dialog)
 
     # Act
@@ -279,15 +292,28 @@ def test_ai_models_table_configures_whisper(
     qtbot.waitUntil(lambda: not dialog.jobs)
 
     # Assert
-    assert requests == list(payloads)
+    assert requests == base_requests
     assert whisper_item.text() == "Whisper Base"
 
     # Act
-    dialog.whisper_model.click()
+    dialog.whisper_download.click()
+    qtbot.waitUntil(lambda: not dialog.jobs)
+    selected = installed_whisper_model()
 
     # Assert
-    assert settings.value("whisper_model") == str(model)
-    assert whisper_item.text() == model.name
+    assert requests == [*base_requests, large_url]
+    assert whisper_item.text() == "Whisper Large v3 · XL"
+    assert selected is not None and selected.read_bytes() == large
+
+    # Act
+    dialog.whisper_download.click()
+    qtbot.waitUntil(lambda: not dialog.jobs)
+    selected = installed_whisper_model()
+
+    # Assert
+    assert requests == [*base_requests, large_url]
+    assert whisper_item.text() == "Whisper Base"
+    assert selected is not None and selected.name == WHISPER_MODEL
 
     # Cleanup
     dialog.reject()

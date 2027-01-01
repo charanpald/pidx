@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.request import Request
 
 import pytest
 from PySide6.QtCore import QTimer
@@ -14,7 +17,7 @@ from pytestqt.qtbot import QtBot
 from test_model_catalog import Response
 from test_model_catalog import archive_factory as archive_factory
 
-from focal.ai.model_catalog import ModelManager, ModelPreset
+from focal.ai.model_catalog import ADAFACE_PRESET_ID, CATALOG, ModelManager, ModelPreset
 from focal.ai.models import FaceConfig, load_config, save_config
 from focal.database.store import Store
 from focal.ui.face_settings import FaceSettings
@@ -45,7 +48,7 @@ def test_picker_download_save_and_offline_reuse(
     qtbot.waitUntil(lambda: not dialog.jobs)
 
     # Assert
-    assert dialog.selector.count() == 4
+    assert dialog.selector.count() == 5
     assert dialog.selector.currentData() == "buffalo_l"
     assert not calls
     assert not dialog.download_button.isEnabled()
@@ -106,6 +109,62 @@ def test_picker_download_save_and_offline_reuse(
     reopened.reject()
 
 
+def test_adaface_picker_installs_pinned_onnx_files(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Require AdaFace consent and verify both downloaded files before offline reuse."""
+    # Arrange
+    preset = CATALOG[ADAFACE_PRESET_ID]
+    payloads = {file.url: file.filename.encode() for file in preset.files}
+    files = tuple(
+        replace(file, size=len(payloads[file.url]), sha256=sha256(payloads[file.url]).hexdigest())
+        for file in preset.files
+    )
+    monkeypatch.setitem(CATALOG, preset.id, replace(preset, files=files))
+    requests: list[str] = []
+
+    def opener(request: Request, timeout: float) -> Response:
+        """Supply synthetic data at each pinned URL and count explicit requests."""
+        requests.append(request.full_url)
+        return Response(payloads[request.full_url])
+
+    manager = ModelManager(tmp_path / "models", opener)
+    dialog = FaceSettings(FaceConfig(), manager=manager)
+    qtbot.addWidget(dialog)
+
+    # Act
+    dialog.selector.setCurrentIndex(dialog.selector.findData(preset.id))
+    qtbot.waitUntil(lambda: not dialog.jobs)
+    dialog.download()
+
+    # Assert
+    assert "Michigan State University" in dialog.license_label.text()
+    assert not requests
+
+    # Act
+    dialog.license_ack.setChecked(True)
+    dialog.download_button.click()
+    qtbot.waitUntil(lambda: not dialog.jobs and dialog.ready is not None)
+    dialog.accept()
+    installed = manager.inspect(preset.id, threading.Event())
+
+    # Assert
+    assert installed is not None
+    assert requests == list(payloads)
+    assert installed.detector.read_bytes() == payloads[files[0].url]
+    assert installed.recognizer.read_bytes() == payloads[files[1].url]
+    assert dialog.config.preset == preset.id
+    assert dialog.config.recognizer == str(installed.recognizer)
+
+    # Act
+    installed.recognizer.write_bytes(b"invalid recognizer")
+    damaged = manager.inspect(preset.id, threading.Event())
+
+    # Assert
+    assert damaged is None
+    assert requests == list(payloads)
+
+
 def test_custom_files_remain_available(qtbot: QtBot, tmp_path: Path) -> None:
     """Verify custom files remain available."""
 
@@ -130,7 +189,7 @@ def test_custom_files_remain_available(qtbot: QtBot, tmp_path: Path) -> None:
     qtbot.waitUntil(lambda: not dialog.jobs)
 
     # Act
-    dialog.selector.setCurrentIndex(3)
+    dialog.selector.setCurrentIndex(dialog.selector.findData("custom"))
 
     # Assert
     assert dialog.detector.text() == config.detector
