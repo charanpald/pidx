@@ -432,3 +432,18 @@ Resume AI indexing can process them on demand.
 Video indexing requires local FFmpeg and ffprobe binaries. Playback codec availability
 depends on the Qt Multimedia backend. Still-image AI and perceptual duplicate matching
 skip videos. Exact checksum matching applies to both media types.
+
+## Image captions
+
+- [x] On-demand local English caption drafts using the optional BLIP Base runtime and pinned
+  safetensors, processor, and tokenizer files. Downloads require an explicit setup action.
+- [x] Photo caption editor with user review, AI provenance for unchanged drafts, and catalog-only storage.
+- [x] Literal caption filtering alongside metadata and optional concept search. Migration
+  `0013_photo_captions` preserves existing catalog records and includes caption text in backups.
+
+## Document and screenshot OCR
+
+- [x] Cancellable, explicit indexing of Documents and common screenshot names and folders using
+  local Tesseract with English data. Individual still images support the same OCR and a text reader.
+- [x] Migration `0014_photo_ocr` adds checksum- and model-versioned text with literal search.
+  Unchanged and empty results are reused, and cancelled batches keep completed results.

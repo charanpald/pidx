@@ -88,6 +88,37 @@ class VideoTranscript(Base):
     model_fingerprint: Mapped[str] = mapped_column(String)
 
 
+class PhotoCaption(Base):
+    """Store a reviewed catalog caption, with provenance for unchanged AI text."""
+
+    __tablename__ = "photo_captions"
+    photo_id: Mapped[int] = mapped_column(
+        ForeignKey("photos.id", ondelete="CASCADE"), primary_key=True
+    )
+    text: Mapped[str] = mapped_column(String)
+    search_text: Mapped[str] = mapped_column(String)
+    source_checksum: Mapped[str | None] = mapped_column(String)
+    model_fingerprint: Mapped[str | None] = mapped_column(String)
+
+
+class PhotoOCR(Base):
+    """Record OCR text for one source and engine version, including empty results."""
+
+    __tablename__ = "photo_ocr"
+    photo_id: Mapped[int] = mapped_column(
+        ForeignKey("photos.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_checksum: Mapped[str] = mapped_column(String)
+    model_fingerprint: Mapped[str] = mapped_column(String)
+    text: Mapped[str] = mapped_column(String)
+    search_text: Mapped[str] = mapped_column(String)
+
+
+def current_caption() -> ColumnElement[bool]:
+    """Match written captions and AI captions for the current original version."""
+    return PhotoCaption.source_checksum.is_(None) | (PhotoCaption.source_checksum == Photo.checksum)
+
+
 class VideoSpeechSegment(Base):
     """Store a searchable line of private transcript with source-relative milliseconds."""
 
@@ -332,7 +363,7 @@ class Store:
 
         upgrade_database(self.engine)
 
-    def photos_for_ai(self) -> tuple[int, Iterator[Photo]]:
+    def photos_for_ai(self, filters: SearchFilters | None = None) -> tuple[int, Iterator[Photo]]:
         """Return the starting photo count and a bounded, newest-capture-first iterator.
 
         Equal capture times use ascending catalog IDs, matching normal library browsing.
@@ -340,21 +371,16 @@ class Store:
         read session before inference begins.
         """
         with self.session() as session:
-            upper_id, total = session.execute(
-                select(func.max(Photo.id), func.count()).where(
-                    visible_photo(), Photo.is_video.is_(False)
-                )
-            ).one()
+            count = select(func.max(Photo.id), func.count()).where(Photo.is_video.is_(False))
+            upper_id, total = session.execute(self.filter_statement(count, filters)).one()
 
         def pages() -> Iterator[Photo]:
             """Advance through the indexed capture order without an offset or long transaction."""
             if upper_id is None:
                 return
-            statement = (
-                select(Photo)
-                .where(visible_photo(), Photo.is_video.is_(False), Photo.id <= upper_id)
-                .order_by(Photo.capture.desc(), Photo.id)
-            )
+            statement = self.filter_statement(
+                select(Photo).where(Photo.is_video.is_(False), Photo.id <= upper_id), filters
+            ).order_by(Photo.capture.desc(), Photo.id)
             last: Photo | None = None
             while True:
                 with self.session() as session:
@@ -435,9 +461,9 @@ class Store:
         with self.session() as session:
             return int(session.scalar(statement) or 0)
 
-    def filter_statement(
-        self, statement: Select[Any], filters: SearchFilters | None
-    ) -> Select[Any]:
+    def filter_statement[*Columns](
+        self, statement: Select[*Columns], filters: SearchFilters | None
+    ) -> Select[*Columns]:
         """Compose visibility and structured metadata constraints onto a typed SQL query."""
         if filters is not None and filters.in_trash:
             statement = statement.where(recoverable_trash())
@@ -448,7 +474,29 @@ class Store:
         filters.validate()
         if filters.videos_only:
             statement = statement.where(Photo.is_video.is_(True))
-        if filters.documents_only:
+        if caption := filters.caption.strip().casefold():
+            statement = statement.where(
+                Photo.is_video.is_(False),
+                select(PhotoCaption.photo_id)
+                .where(
+                    PhotoCaption.photo_id == Photo.id,
+                    current_caption(),
+                    func.instr(PhotoCaption.search_text, caption) > 0,
+                )
+                .exists(),
+            )
+        if ocr_text := " ".join(filters.ocr_text.casefold().split()):
+            statement = statement.where(
+                Photo.is_video.is_(False),
+                select(PhotoOCR.photo_id)
+                .where(
+                    PhotoOCR.photo_id == Photo.id,
+                    PhotoOCR.source_checksum == Photo.checksum,
+                    func.instr(PhotoOCR.search_text, ocr_text) > 0,
+                )
+                .exists(),
+            )
+        if filters.documents_only or filters.ocr_candidates:
             document_tag = (
                 select(PhotoTag.status)
                 .join(Tag)
@@ -465,13 +513,27 @@ class Store:
                 )
                 .exists()
             )
-            statement = statement.where(
-                Photo.is_video.is_(False),
-                or_(
-                    document_tag == "accepted",
-                    (func.coalesce(document_tag, "") != "rejected") & likely_document,
-                ),
+            document: ColumnElement[bool] = (document_tag == "accepted") | (
+                (func.coalesce(document_tag, "") != "rejected") & likely_document
             )
+            if filters.ocr_candidates and not filters.documents_only:
+                filename = func.replace(
+                    func.replace(func.replace(func.lower(Photo.filename), " ", ""), "_", ""),
+                    "-",
+                    "",
+                )
+                path = func.replace(
+                    func.replace(func.replace(func.lower(Photo.path), " ", ""), "_", ""), "-", ""
+                )
+                document = or_(
+                    document,
+                    filename.startswith("screenshot"),
+                    filename.startswith("screencapture"),
+                    filename.startswith("spectacle"),
+                    path.contains("/screenshots/"),
+                    path.contains("/screencaptures/"),
+                )
+            statement = statement.where(Photo.is_video.is_(False), document)
         if filters.capture_prefix is not None:
             statement = statement.where(
                 Photo.capture.startswith(filters.capture_prefix, autoescape=True)

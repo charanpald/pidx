@@ -118,6 +118,8 @@ class PhotoViewer(QtWidgets.QWidget):
     drained = Signal()
     personNameRequested = Signal(int, str)
     transcriptRequested = Signal(int)
+    captionRequested = Signal(int)
+    ocrRequested = Signal(int)
 
     def __init__(
         self,
@@ -131,6 +133,8 @@ class PhotoViewer(QtWidgets.QWidget):
         embedded: bool = False,
         face_service: FaceService | None = None,
         transcripts_enabled: bool = False,
+        captions_enabled: bool = False,
+        ocr_enabled: bool = False,
         start_video_ms: int | None = None,
         settings: QSettings | None = None,
     ) -> None:
@@ -138,6 +142,8 @@ class PhotoViewer(QtWidgets.QWidget):
         super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Window)
         self.embedded = embedded
         self.transcripts_enabled = transcripts_enabled
+        self.captions_enabled = captions_enabled
+        self.ocr_enabled = ocr_enabled
         self.start_video_ms = start_video_ms
         self.settings = settings
         self.face_service = face_service
@@ -540,6 +546,10 @@ class PhotoViewer(QtWidgets.QWidget):
         if self.transcripts_enabled and photo.is_video:
             menu.addAction("Transcript…", lambda: self.transcriptRequested.emit(photo.id))
         if not photo.is_video:
+            if self.captions_enabled and not photo.trashed and not photo.missing:
+                menu.addAction("Caption…", lambda: self.captionRequested.emit(photo.id))
+            if self.ocr_enabled and not photo.trashed and not photo.missing:
+                menu.addAction("Recognized text…", lambda: self.ocrRequested.emit(photo.id))
             menu.addAction(
                 "Open in external editor…", lambda: open_in_editor(self, Path(photo.path))
             )

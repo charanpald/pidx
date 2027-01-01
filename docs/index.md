@@ -53,6 +53,24 @@ sidebar** or **F9** switches between the compact dropdown and the full list. pid
 Use **File → Rescan folders** to check for added, changed, or missing files. If you
 cancel indexing, completed entries remain available.
 
+## Caption images
+
+Right-click a still photo and choose **Caption…** to write or edit its description. For English
+drafts, install the optional runtime with `.venv/bin/pip install -e '.[caption]'` in a source checkout,
+or install `pidx-photos[caption]` in a Python installation. Then open **Settings → AI Models →
+Caption model setup** to review the model terms and download BLIP Base, about 945 MiB. Caption
+generation runs on the CPU and keeps photos on the device.
+[BLIP Base model card](https://huggingface.co/Salesforce/blip-image-captioning-base)
+
+Choose **Generate draft** in the caption editor. Review the description before saving it. An
+unchanged draft is labeled AI-generated, and revised wording is labeled as an edited AI caption.
+Clear the text and save to remove a caption. Saved text lives in the catalog and is included in
+catalog backups. The BLIP installation can be downloaded separately on a fresh installation.
+
+In **Search → Structured filters → Caption contains**, enter words from a saved description.
+This matches literal text and works with the concept box empty. Generated drafts become searchable
+after you save them. Unedited AI captions for old versions of a photo are excluded after a rescan.
+
 ## Play videos
 
 Use **Settings → AI Models → Whisper setup** in the Video transcription row to install private copies of
@@ -97,6 +115,26 @@ Documents** to make a decision that survives reindexing. With the optional local
 semantic model enabled in **Search → Search & tag settings**, semantic indexing also
 looks for likely documents and reuses existing image embeddings where possible.
 Automatic results are estimates.
+
+### Search text in documents and screenshots
+
+Install Tesseract and its English language data in the environment where pidx runs. On Debian
+and Ubuntu, the packages are `tesseract-ocr` and `tesseract-ocr-eng`. pidx looks for Tesseract on
+`PATH` first. If pidx is launched from a Flatpak development environment that already has host
+command access, it can also use the host's `/usr/bin/tesseract`. For a Flatpak without host
+command access, use Tesseract in that runtime or launch pidx from your system terminal.
+[Tesseract installation guide](https://tesseract-ocr.github.io/tessdoc/Installation.html)
+
+Open **Documents → Recognize text… → Index text** to recognize words in document images and
+screenshots. The batch includes common names such as `Screenshot`, `Screen Shot`, and `Spectacle`,
+and images in `Screenshots` or `Screen Captures` folders. For another image, right-click it and
+choose **Recognized text… → Recognize text**. The same dialog lets you read or copy its result.
+
+Choose **Search recognized text…** from the OCR dialog or open
+**Search → Structured filters → Recognized text contains**. Enter a phrase or identifier such as
+`INV-402`. The filter ignores case and line breaks between words. Text stays in the local catalog
+and is included in backups. Rerunning the batch skips current results and picks up changed images
+after rescanning their folders.
 
 ## Find photos
 

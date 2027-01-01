@@ -280,6 +280,8 @@ def test_ai_models_table_configures_whisper(
         "Face recognition",
         "Search, tags, and Explore",
         "Video transcription",
+        "Image captioning",
+        "Text recognition (OCR)",
     ]
     assert dialog.face_settings.isVisible() and dialog.semantic_settings.isVisible()
     assert dialog.face_model_item.text() == "Buffalo L · Disabled"

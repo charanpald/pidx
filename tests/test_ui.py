@@ -70,10 +70,14 @@ def test_window_loads_grid_and_viewer(qtbot: QtBot, tmp_path: Path) -> None:
     assert menu_actions == [
         "Toggle favorite",
         "Add to album…",
+        "Caption…",
+        "Recognized text…",
         "Mark as document",
         "Exclude from Documents",
         "Move to catalog Trash…",
     ]
+    assert any(label.text() == "Caption contains" for label in search_labels)
+    assert any(label.text() == "Recognized text contains" for label in search_labels)
     assert all("rating" not in label.text().casefold() for label in search_labels)
 
     # Act

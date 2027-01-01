@@ -157,6 +157,14 @@ class SearchView(QWidget):
         self.tags = QLineEdit()
         self.tags.setPlaceholderText("Accepted/manual tags, comma separated (all must match)")
         form.addRow("Tags", self.tags)
+        self.caption = QLineEdit()
+        self.caption.setPlaceholderText("Words in saved captions")
+        form.addRow("Caption contains", self.caption)
+        self.ocr_text = QLineEdit()
+        self.ocr_text.setAccessibleName("Recognized text contains")
+        self.ocr_text.setPlaceholderText("Words or numbers found in images")
+        self.ocr_text.returnPressed.connect(self.execute_search)
+        form.addRow("Recognized text contains", self.ocr_text)
         self.camera = QLineEdit()
         self.camera.setPlaceholderText("Camera make/model contains")
         form.addRow("Camera", self.camera)
@@ -506,6 +514,8 @@ class SearchView(QWidget):
             camera=self.camera.text().strip(),
             album=self.album.text().strip(),
             favorites=self.favorites.isChecked(),
+            caption=self.caption.text().strip(),
+            ocr_text=self.ocr_text.text().strip(),
         )
         filters.validate()
         return filters

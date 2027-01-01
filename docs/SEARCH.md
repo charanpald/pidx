@@ -83,6 +83,9 @@ Open **Structured filters** beneath the concept field. Filters are applied separ
   greater than the east longitude selects across the antimeridian.
 - **Tags:** comma-separated accepted/manual tags; every listed tag must match. Unreviewed AI
   suggestions do not qualify as accepted metadata.
+- **Caption contains:** case-insensitive literal text within a saved still-image caption.
+- **Recognized text contains:** case-insensitive literal text from OCR, with whitespace collapsed.
+  Use **Recognize text…** in Documents to index documents and screenshots or run it for one photo.
 - **Favorites:** retain favorite photos only.
 - **Camera:** substring of camera make/model extracted into the metadata JSON.
 - **Album:** exact album name, matched without case for ordinary Latin names.

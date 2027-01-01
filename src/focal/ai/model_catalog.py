@@ -236,6 +236,30 @@ def download_payload(
     return received
 
 
+def download_model_files(
+    files: tuple[ModelFile, ...],
+    destination: Path,
+    cancel: threading.Event,
+    report: Callable[[DownloadProgress], None],
+    opener: Callable,
+) -> None:
+    """Stage pinned model files and report cumulative progress in bytes."""
+    total = sum(file.size for file in files)
+    completed = 0
+    for file in files:
+
+        def progress(update: DownloadProgress, offset: int = completed) -> None:
+            """Report the absolute byte position for the active download."""
+            report(DownloadProgress(update.stage, offset + update.received, total))
+
+        _check_cancel(cancel)
+        path = destination / file.filename
+        completed += download_payload(
+            file.url, path, file.size, file.sha256, cancel, progress, opener
+        )
+        path.chmod(0o600)
+
+
 class ModelManager:
     """Network is accessed only by install() following a user download action."""
 
@@ -330,7 +354,8 @@ class ModelManager:
             provenance: dict[str, str | list[str]]
             if preset.files:
                 received = sum(file.size for file in preset.files)
-                hashes = self._download_files(preset.files, package, cancel, report)
+                download_model_files(preset.files, package, cancel, report, self.opener)
+                hashes = {file.filename: file.sha256 for file in preset.files}
                 provenance = {"sources": [file.url for file in preset.files]}
             else:
                 archive = staging / "model.zip"
@@ -383,30 +408,6 @@ class ModelManager:
                 preset.id, destination / preset.detector, destination / preset.recognizer
             )
 
-    def _download_files(
-        self,
-        files: tuple[ModelFile, ...],
-        destination: Path,
-        cancel: threading.Event,
-        report: Callable[[DownloadProgress], None],
-    ) -> dict[str, str]:
-        """Stage each pinned ONNX file and report cumulative bytes across the preset."""
-        total = sum(file.size for file in files)
-        completed = 0
-        for file in files:
-
-            def progress(update: DownloadProgress, offset: int = completed) -> None:
-                """Report the absolute byte position for the active download."""
-                report(DownloadProgress(update.stage, offset + update.received, total))
-
-            _check_cancel(cancel)
-            path = destination / file.filename
-            completed += download_payload(
-                file.url, path, file.size, file.sha256, cancel, progress, self.opener
-            )
-            path.chmod(0o600)
-        return {file.filename: file.sha256 for file in files}
-
     @staticmethod
     def _extract(
         preset: ModelPreset, archive_path: Path, destination: Path, cancel: threading.Event
@@ -450,7 +451,7 @@ class ModelManager:
 
 @dataclass(frozen=True)
 class CheckpointArtifact:
-    """Describe a pinned paired-encoder checkpoint and its weight-license notice."""
+    """Describe a pinned safetensors checkpoint, companion files, and its license."""
 
     id: str
     url: str
@@ -461,6 +462,18 @@ class CheckpointArtifact:
     label: str
     image_mean: tuple[float, float, float] | None = None
     image_std: tuple[float, float, float] | None = None
+    companions: tuple[ModelFile, ...] = ()
+    license_name: str = "MIT"
+
+    @property
+    def files(self) -> tuple[ModelFile, ...]:
+        """Return all files required for an offline installation."""
+        return (ModelFile("model.safetensors", self.url, self.size, self.sha256), *self.companions)
+
+    @property
+    def total_size(self) -> int:
+        """Return the total pinned download size in bytes."""
+        return sum(file.size for file in self.files)
 
 
 # Official repository metadata, immutable revision and LFS SHA-256 checked 2026-11-21.
@@ -510,9 +523,57 @@ CLIP_VIT_H14 = CheckpointArtifact(
 )
 CLIP_CHECKPOINTS = (CLIP_VIT_B16, CLIP_CHECKPOINT, CLIP_VIT_L14, CLIP_VIT_H14)
 
+BLIP_REPO = "https://huggingface.co/Salesforce/blip-image-captioning-base"
+BLIP_RELEASE = f"{BLIP_REPO}/resolve/a0ad1e4f8184ed95d6f80053778ca5b33aa31f5f"
+BLIP_CAPTION = CheckpointArtifact(
+    "blip-caption-base",
+    f"{BLIP_RELEASE}/model.safetensors",
+    989721336,
+    "90f4c493dfc6f4c2152c8bfcfd52ee141055feb835eea2dceb8b9231e5dbf17c",
+    "blip",
+    BLIP_REPO,
+    "BLIP Base",
+    companions=tuple(
+        ModelFile(filename, f"{BLIP_RELEASE}/{filename}", size, digest)
+        for filename, size, digest in (
+            (
+                "config.json",
+                4563,
+                "f7846f82f4e2c4a2ccbab9ae8b0e44873540a271a76a1288effd078180c13a82",
+            ),
+            (
+                "preprocessor_config.json",
+                287,
+                "065c10ec97edc5081fbd9655b3d9d25e2647ea6d5dab873325e88eed12d80a7d",
+            ),
+            (
+                "special_tokens_map.json",
+                125,
+                "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3",
+            ),
+            (
+                "tokenizer.json",
+                711396,
+                "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+            ),
+            (
+                "tokenizer_config.json",
+                506,
+                "5c7f96096284c55e539eff95f4451c19efc34258ddb975a4400d052b77301e5e",
+            ),
+            (
+                "vocab.txt",
+                231508,
+                "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+            ),
+        )
+    ),
+    license_name="BSD-3-Clause",
+)
+
 
 class CheckpointManager:
-    """Verify and explicitly install a pinned local semantic checkpoint."""
+    """Verify and explicitly install a pinned local safetensors checkpoint."""
 
     def __init__(
         self,
@@ -531,18 +592,33 @@ class CheckpointManager:
 
     def inspect(self, cancel: threading.Event) -> Path | None:
         """Verify an existing local installation without fetching missing weights."""
+        if not self.available():
+            return None
         try:
-            path = self.path
-            if (
-                path.parent.is_symlink()
-                or path.is_symlink()
-                or not path.is_file()
-                or path.stat().st_size != self.artifact.size
-            ):
-                return None
-            return path if file_digest(path, cancel) == self.artifact.sha256 else None
+            return (
+                self.path
+                if all(
+                    file_digest(self.path.parent / file.filename, cancel) == file.sha256
+                    for file in self.artifact.files
+                )
+                else None
+            )
         except OSError:
             return None
+
+    def available(self) -> bool:
+        """Check local filenames and sizes without reading or trusting their contents."""
+        directory = self.path.parent
+        if directory.is_symlink():
+            return False
+        try:
+            for file in self.artifact.files:
+                path = directory / file.filename
+                if path.is_symlink() or not path.is_file() or path.stat().st_size != file.size:
+                    return False
+        except OSError:
+            return False
+        return True
 
     def install(
         self,
@@ -571,20 +647,10 @@ class CheckpointManager:
                 with tempfile.TemporaryDirectory(prefix=".clip-", dir=self.root) as temporary:
                     package = Path(temporary) / "package"
                     package.mkdir(mode=0o700)
-                    path = package / "model.safetensors"
                     artifact = self.artifact
-                    download_payload(
-                        artifact.url,
-                        path,
-                        artifact.size,
-                        artifact.sha256,
-                        cancel,
-                        report,
-                        self.opener,
-                    )
-                    path.chmod(0o600)
+                    download_model_files(artifact.files, package, cancel, report, self.opener)
                     (package / "LICENSE.txt").write_text(
-                        f"Model card declares MIT. Review usage limitations: {artifact.license_url}\n"
+                        f"Model card declares {artifact.license_name}. Review usage limitations: {artifact.license_url}\n"
                     )
                     (package / "installation.json").write_text(
                         json.dumps(
@@ -610,7 +676,7 @@ class CheckpointManager:
                         if previous.exists():
                             previous.rename(destination)
                         raise
-                    report(DownloadProgress("Installed", artifact.size, artifact.size))
+                    report(DownloadProgress("Installed", artifact.total_size, artifact.total_size))
                     return self.path
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)

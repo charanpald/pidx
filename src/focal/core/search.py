@@ -27,6 +27,9 @@ class SearchFilters:
     place_id: int | None = None
     videos_only: bool = False
     documents_only: bool = False
+    caption: str = ""
+    ocr_text: str = ""
+    ocr_candidates: bool = False
 
     def validate(self) -> None:
         """Reject configuration values outside supported ranges and required local-file constraints."""

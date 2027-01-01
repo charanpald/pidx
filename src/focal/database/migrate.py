@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine
 
 from focal.database.store import Base
 
-REVISION = "0012_video_transcripts"
+REVISION = "0014_photo_ocr"
 
 
 def upgrade_database(engine: Engine) -> None:
@@ -32,6 +32,8 @@ def upgrade_database(engine: Engine) -> None:
             "0009_remove_ratings",
             "0010_face_cover_pose",
             "0011_media_documents",
+            "0012_video_transcripts",
+            "0013_photo_captions",
         ):
             raise RuntimeError(f"Unsupported database revision: {revision}")
         operations = Operations(context)
@@ -101,6 +103,11 @@ def upgrade_database(engine: Engine) -> None:
             "ON photos (is_video, trashed, missing, capture DESC, id)"
         )
         for table in Base.metadata.sorted_tables:
-            if table.name in {"video_transcripts", "video_speech_segments"}:
+            if table.name in {
+                "video_transcripts",
+                "video_speech_segments",
+                "photo_captions",
+                "photo_ocr",
+            }:
                 table.create(connection, checkfirst=True)
         operations.execute(f"UPDATE alembic_version SET version_num='{REVISION}'")

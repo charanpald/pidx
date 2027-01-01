@@ -44,16 +44,20 @@ from focal.core.search import SearchFilters
 from focal.core.settings import AppConfig
 from focal.core.thumbnails import ensure_cache
 from focal.database.store import BackgroundJob, Store
+from focal.services.captions import CaptionService
 from focal.services.library import LibraryService
+from focal.services.ocr import OCRService
 from focal.services.tags import TagService
 from focal.services.transcripts import TranscriptService
 from focal.ui.accessibility import label_controls, shortcut_text
 from focal.ui.autotags_view import AutotagsView
+from focal.ui.caption_dialog import CaptionDialog
 from focal.ui.collections_view import CollectionsView
 from focal.ui.explore_view import ExploreView
 from focal.ui.icons import ui_icon
 from focal.ui.index_progress import IndexProgress
 from focal.ui.library_statistics import LibraryStatisticsDialog
+from focal.ui.ocr_dialog import OCRDialog
 from focal.ui.people_view import PeopleView
 from focal.ui.photo_grid import PhotoGrid, PhotoModel
 from focal.ui.photo_viewer import PhotoViewer
@@ -77,6 +81,10 @@ class MainWindow(QMainWindow):
         """Assemble native views and coordinate injected catalog storage and worker pools."""
         super().__init__()
         self.store, self.cache = store, cache
+        self.caption_service = CaptionService(store)
+        self.caption_dialog: CaptionDialog | None = None
+        self.ocr_service = OCRService(store)
+        self.ocr_dialog: OCRDialog | None = None
         self.transcript_service = TranscriptService(store)
         self.transcript_dialog: TranscriptDialog | None = None
         self.default_cache = default_cache or cache
@@ -189,6 +197,10 @@ class MainWindow(QMainWindow):
         self.search_transcripts_button.clicked.connect(lambda: self.open_transcripts())
         self.search_transcripts_button.hide()
         heading.addWidget(self.search_transcripts_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.ocr_button = QPushButton("Recognize text…")
+        self.ocr_button.clicked.connect(lambda: self.open_ocr())
+        self.ocr_button.hide()
+        heading.addWidget(self.ocr_button, alignment=Qt.AlignmentFlag.AlignLeft)
         content.addWidget(self.gallery_header)
         self.person_back = QPushButton("People")
         self.person_back.setVisible(False)
@@ -1057,6 +1069,7 @@ class MainWindow(QMainWindow):
         self.section_picker.setCurrentText(name)
         self.extra_section = name if name in self.extra_views else ""
         self.search_transcripts_button.setVisible(name == "Videos")
+        self.ocr_button.setVisible(name == "Documents")
         self.gallery_header.setVisible(not self.extra_section and name not in ("People", "Search"))
         for key, view in self.extra_views.items():
             view.setVisible(key == name)
@@ -1448,6 +1461,8 @@ class MainWindow(QMainWindow):
             embedded=True,
             face_service=self.face_service,
             transcripts_enabled=True,
+            captions_enabled=True,
+            ocr_enabled=True,
             start_video_ms=start_video_ms,
             settings=self.settings,
         )
@@ -1455,6 +1470,8 @@ class MainWindow(QMainWindow):
         viewer.backRequested.connect(self.return_to_gallery)
         viewer.personNameRequested.connect(self.rename_viewer_person)
         viewer.transcriptRequested.connect(self.open_transcripts)
+        viewer.captionRequested.connect(self.open_caption)
+        viewer.ocrRequested.connect(self.open_ocr)
         viewer.name_conflict.mergeRequested.connect(self.people_view.merge_named_person)
         self.people_view.jobControlsChanged.connect(viewer.set_person_editing_available)
         viewer.set_person_editing_available(self.people_view.job_controls()[0])
@@ -1463,6 +1480,33 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentWidget(viewer)
         viewer.update_fullscreen_button()
         viewer.canvas.setFocus()
+
+    def open_caption(self, photo_id: int) -> None:
+        """Open a caption editor scoped to the selected still image."""
+        if self.closing or self.maintenance_mode or self.caption_dialog is not None:
+            return
+        dialog = CaptionDialog(
+            self.caption_service,
+            photo_id,
+            lambda job, failed: self.run_task(job, on_error=failed),
+            self,
+        )
+        self.caption_dialog = dialog
+
+        def closed(result: int) -> None:
+            """Release the editor and update an open caption search after saving."""
+            self.caption_dialog = None
+            filters = self.search_view.model.filters
+            if (
+                result == QDialog.DialogCode.Accepted
+                and filters
+                and filters.caption
+                and not self.closing
+            ):
+                self.search_view.execute_search()
+
+        dialog.finished.connect(closed)
+        dialog.open()
 
     def open_transcripts(self, photo_id: int | None = None) -> None:
         """Open the local transcript reader for a video or the whole library."""
@@ -1483,6 +1527,34 @@ class MainWindow(QMainWindow):
 
         dialog.finished.connect(closed)
         dialog.open()
+
+    def open_ocr(self, photo_id: int | None = None) -> None:
+        """Open recognized text for one still image or the Documents and screenshots batch."""
+        if self.closing or self.maintenance_mode or self.ocr_dialog is not None:
+            return
+        dialog = OCRDialog(
+            self.ocr_service,
+            lambda job, failed: self.run_task(job, on_error=failed),
+            self,
+            photo_id,
+        )
+        self.ocr_dialog = dialog
+
+        def closed(_: int) -> None:
+            """Release the text dialog so another OCR action can be opened."""
+            self.ocr_dialog = None
+
+        dialog.finished.connect(closed)
+        dialog.searchRequested.connect(self.focus_ocr_search)
+        dialog.open()
+
+    def focus_ocr_search(self) -> None:
+        """Reveal the literal OCR text filter without requiring a semantic query."""
+        self.return_to_gallery()
+        self._select_section("Search")
+        self.search_view.query.clear()
+        self.search_view.filters_toggle.setChecked(True)
+        self.search_view.ocr_text.setFocus()
 
     def open_transcript_moment(self, photo_id: int, start_ms: int) -> None:
         """Seek in the current video or open the matching video at its transcript timestamp."""
@@ -1581,6 +1653,9 @@ class MainWindow(QMainWindow):
         photo = self.model.photo_at(index.row())
         if photo is not None and photo.is_video:
             menu.addAction("Transcript…", lambda: self.open_transcripts(photo.id))
+        elif photo is not None and not photo.trashed and not photo.missing:
+            menu.addAction("Caption…", lambda: self.open_caption(photo.id))
+            menu.addAction("Recognized text…", lambda: self.open_ocr(photo.id))
         if self.gallery_title.text() != "Videos":
             tags = TagService(self.store)
             menu.addAction(
@@ -1630,6 +1705,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         """Defer closing until referenced background jobs have finished safely."""
         self.closing = True
+        if self.caption_dialog is not None:
+            self.caption_dialog.reject()
+        if self.ocr_dialog is not None:
+            self.ocr_dialog.reject()
         if self.transcript_dialog is not None:
             self.transcript_dialog.reject()
         self.return_to_gallery()

@@ -34,9 +34,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from focal.ai.captioning import caption_runtime_hint
 from focal.ai.embeddings import SemanticConfig, load_semantic_config
-from focal.ai.model_catalog import CATALOG
+from focal.ai.model_catalog import CATALOG, DownloadProgress
 from focal.ai.models import FaceConfig, load_config
+from focal.ai.ocr import OCR_INSTALL_HINT, tesseract_available
 from focal.ai.whisper_setup import WhisperSetup, setup_download_size
 from focal.core.cache import ThumbnailCache
 from focal.core.job_journal import JobJournal
@@ -45,6 +47,7 @@ from focal.core.media_tools import WHISPER_MODEL_LABELS, installed_whisper_model
 from focal.core.settings import AppConfig, load_app_config, save_app_config
 from focal.database.store import BackgroundJob, Store
 from focal.services.backup import BackupService
+from focal.services.captions import caption_checkpoint
 from focal.services.library import LibraryService
 from focal.ui.accessibility import label_controls
 from focal.ui.transcripts import choose_whisper_preset
@@ -73,6 +76,7 @@ class SettingsDialog(QDialog):
         """Build advanced controls around injected busy/maintenance guards and local storage."""
         super().__init__(parent)
         self.store, self.cache, self.busy, self.maintenance = store, cache, busy, maintenance
+        self.caption_manager = caption_checkpoint(store)
         self.config = AppConfig()
         self.photos_cleared = False
         self.restart = False
@@ -291,6 +295,10 @@ class SettingsDialog(QDialog):
         self.semantic_settings = QPushButton("Search && tag settings…")
         self.semantic_settings.setAccessibleName("Search and tag settings")
         self.semantic_settings.clicked.connect(self.semanticSettingsRequested.emit)
+        self.caption_setup = QPushButton("Caption model setup…")
+        self.caption_setup.clicked.connect(self.install_caption_model)
+        ocr_setup = QPushButton("OCR requirements…")
+        ocr_setup.clicked.connect(self.show_ocr_requirements)
         self.whisper_download = QPushButton("Whisper setup…")
         self.whisper_download.clicked.connect(self.download_whisper_setup)
         download_size = setup_download_size()
@@ -301,7 +309,7 @@ class SettingsDialog(QDialog):
             else "Automatic setup requires desktop Linux x86-64 or ARM64."
         )
 
-        self.models = QTableWidget(3, 3)
+        self.models = QTableWidget(5, 3)
         self.models.setAccessibleName("Local AI models")
         self.models.setHorizontalHeaderLabels(["Feature", "Configured model", "Setup"])
         self.models.verticalHeader().hide()
@@ -318,11 +326,17 @@ class SettingsDialog(QDialog):
         self.face_model_item = QTableWidgetItem("Loading…")
         self.semantic_model_item = QTableWidgetItem("Loading…")
         self.whisper_model_item = QTableWidgetItem("Loading…")
+        self.caption_model_item = QTableWidgetItem("Loading…")
+        ocr_model_item = QTableWidgetItem(
+            "Tesseract · English" if tesseract_available() else "Not installed"
+        )
         for index, (feature, model_item, button) in enumerate(
             (
                 ("Face recognition", self.face_model_item, self.face_settings),
                 ("Search, tags, and Explore", self.semantic_model_item, self.semantic_settings),
                 ("Video transcription", self.whisper_model_item, self.whisper_download),
+                ("Image captioning", self.caption_model_item, self.caption_setup),
+                ("Text recognition (OCR)", ocr_model_item, ocr_setup),
             )
         ):
             self.models.setItem(index, 0, QTableWidgetItem(feature))
@@ -403,6 +417,64 @@ class SettingsDialog(QDialog):
         job.signals.result.connect(ready)
         self.track(job)
 
+    def install_caption_model(self) -> None:
+        """Confirm the BLIP weight license and use verified local setup on the worker."""
+        if self.jobs:
+            return
+        manager = self.caption_manager
+        artifact = manager.artifact
+        runtime_hint = caption_runtime_hint()
+        answer = QMessageBox.question(
+            self,
+            "Set up BLIP Base",
+            f"Install or verify {artifact.label} for local image captioning? "
+            f"A new download uses {artifact.total_size / 1024**2:,.0f} MiB.\n\n"
+            f"The model card declares {artifact.license_name}. Review the weight terms and limitations at "
+            f"{artifact.license_url}" + (f"\n\n{runtime_hint}" if runtime_hint else ""),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.status.setText("Checking caption model files…")
+
+        def execute(cancel: threading.Event, progress: Callable[[str], None]) -> Path | None:
+            """Verify or download the pinned caption model after explicit approval."""
+
+            def report(update: DownloadProgress) -> None:
+                """Forward aggregate setup progress using the Settings worker status."""
+                progress(
+                    f"Downloading BLIP Base · {update.received / 1024**2:.0f} of {update.total / 1024**2:.0f} MiB"
+                    if update.stage == "Downloading"
+                    else update.stage
+                )
+
+            try:
+                return manager.install(cancel, report, license_accepted=True)
+            except CancelledError:
+                return None
+
+        def ready(path: Path | None) -> None:
+            """Show the verified model as installed and explain where to generate a draft."""
+            if path is not None:
+                self.caption_model_item.setText(artifact.label)
+                self.status.setText(
+                    "BLIP Base is installed. Open a photo’s Caption action to generate a draft."
+                )
+
+        job = Job(execute)
+        job.signals.result.connect(ready)
+        self.track(job)
+
+    def show_ocr_requirements(self) -> None:
+        """Explain the system OCR dependency and where to run recognition."""
+        QMessageBox.information(
+            self,
+            "Local OCR requirements",
+            f"{OCR_INSTALL_HINT} On Debian and Ubuntu these are tesseract-ocr and tesseract-ocr-eng.\n\n"
+            "Use Recognize text in Documents to index documents and screenshots, or open Recognized text on one image.",
+        )
+
     def update_face_job_controls(
         self, configure: bool, find: bool, regroup: bool, cancel: bool
     ) -> None:
@@ -459,8 +531,10 @@ class SettingsDialog(QDialog):
 
         def read(
             cancel: threading.Event, progress: Callable[[str], None]
-        ) -> tuple[AppConfig, list[str], list[BackgroundJob], FaceConfig, SemanticConfig, str]:
-            """Read the saved settings and resolve the local Whisper model off the GUI thread."""
+        ) -> tuple[
+            AppConfig, list[str], list[BackgroundJob], FaceConfig, SemanticConfig, str, bool
+        ]:
+            """Read settings and check managed Whisper and caption files off the GUI thread."""
             model = installed_whisper_model()
             whisper = WHISPER_MODEL_LABELS[model.name] if model else "Not configured"
             return (
@@ -470,18 +544,22 @@ class SettingsDialog(QDialog):
                 load_config(self.store),
                 load_semantic_config(self.store),
                 whisper,
+                self.caption_manager.available(),
             )
 
         def ready(
             result: tuple[
-                AppConfig, list[str], list[BackgroundJob], FaceConfig, SemanticConfig, str
+                AppConfig, list[str], list[BackgroundJob], FaceConfig, SemanticConfig, str, bool
             ],
         ) -> None:
             """Apply a completed worker result only to the current view generation."""
-            self.config, folders, self.history_rows, face, semantic, whisper = result
+            self.config, folders, self.history_rows, face, semantic, whisper, caption_ready = result
             self.set_face_model(face)
             self.set_semantic_model(semantic)
             self.whisper_model_item.setText(whisper)
+            self.caption_model_item.setText(
+                self.caption_manager.artifact.label if caption_ready else "Not configured"
+            )
             cfg = self.config
             self.monitor.setChecked(cfg.monitoring)
             self.interval.setValue(cfg.reconcile_seconds)
